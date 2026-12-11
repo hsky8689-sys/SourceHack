@@ -25,7 +25,7 @@ SECRET_KEY = 'django-insecure-a^dyp)504%=3g7ypygo$njg!*z$@tt1u&-f5-owzd%o_(bbawf
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = ['*']#!!!!!!
 
 
 # Application definition
@@ -68,7 +68,6 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'sourcehack2026.wsgi.application'
-
 
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases

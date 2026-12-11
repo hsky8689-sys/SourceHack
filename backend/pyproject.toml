@@ -7,4 +7,8 @@ dependencies = [
     "google-genai>=3.9.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
+    "read>=0.0.2",
+    "requests>=2.34.2",
+    "tree-sitter>=0.27.0",
+    "tree-sitter-c-sharp>=0.24.0",
 ]
