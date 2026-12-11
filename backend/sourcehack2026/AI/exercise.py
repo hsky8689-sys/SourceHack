@@ -1,6 +1,9 @@
+from pathlib import Path
+from dotenv import load_dotenv
 from google import genai
 from pydantic import BaseModel
-
+load_dotenv()
+HERE = Path(__file__).parent
 class Risk(BaseModel):
     issue: str
     severity: str
@@ -14,7 +17,7 @@ class FunctionDoc(BaseModel):
     risks: list[Risk]
 
 client = genai.Client()
-code = open("UserInfoService.cs", encoding="utf-8").read()
+code = open(HERE/"UserInfoService.cs", encoding="utf-8").read()
 numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(code.splitlines(), 1))
 
 prompt = (

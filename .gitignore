@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+AI
+venv/
+research_notes/
+docs/
+# Secrets (keep a .env.example with empty values instead)
+.env
+.env.*
+!.env.example
+CLAUDE.md
+# Local data
+db.sqlite3
+
+# Node / frontend builds
+node_modules/
+dist/
+
+# Tools
+.idea/
+.vercel/
