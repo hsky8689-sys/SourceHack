@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, override_settings
 from api.budget import Budget
 from api.cache import ANALYSES, DOCS, SOURCES
 from api.docs import BUDGET
+from api import llm
 from api.llm import LLMUnavailable
 from api.test_cache import FakeRemote
 from api.tests import SHA, make_zipball
@@ -70,11 +71,21 @@ class DocsViewTest(SimpleTestCase):
         data = first.json()
         self.assertEqual((data["level"], data["level_name"], data["cache"], data["model"]), (3, "developer", "computed", "fake"))
         self.assertEqual(data["claims"][0]["evidence_ids"], ["E1"])
+        self.assertEqual(data["example"]["steps"][0]["line"], 4)  # the fake LLM's step: the first numbered line
         self.assertEqual([e["kind"] for e in data["evidence"]], ["code", "unknown"])  # part.Run; string and Lookup are low level
         self.assertEqual(data["budget"]["repo_left"], 4)
         again = self.post(level=3).json()
         self.assertEqual((again["cache"], again["budget"]), ("memory", None))  # free: no budget spent
         self.file_text.assert_called_once()  # the source file was read once
+
+    def test_fresh_writes_a_new_doc_spends_the_budget_and_replaces_the_cached_one(self):
+        self.post(level=3)
+        with mock.patch("api.docs.generate_json", wraps=llm.generate_json) as spy:
+            fresh = self.post(level=3, fresh=True).json()
+        self.assertEqual((fresh["cache"], fresh["budget"]["repo_left"]), ("computed", 3))
+        self.assertEqual(spy.call_args.kwargs["temperature"], 0.8)  # more variety than a first doc
+        self.assertEqual(self.post(level=3).json()["cache"], "memory")  # the new doc is the cached one now
+        self.assertEqual(self.post(level=3, fresh="yes").status_code, 400)
 
     def test_a_new_commit_with_the_same_evidence_keeps_the_doc(self):
         self.post(level=2)

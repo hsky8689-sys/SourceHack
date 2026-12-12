@@ -76,7 +76,12 @@ def walk(graph: nx.DiGraph, path: list[str], is_stop: StopRule, selected: str | 
                 continued_after=cursor)
 
 
-def _children(graph: nx.DiGraph, node: str) -> list[str]:
+def continues_chain(previous: str, name: str) -> bool:
+    """`name` is a later call in a chain that starts with the call `previous`: A.B() then A.B().C()."""
+    return name.startswith(f"{previous}(") and ")." in name
+
+
+def children(graph: nx.DiGraph, node: str) -> list[str]:
     """Callees in source order: by the position of their first call site ("file:line:col")."""
     def first_call(callee: str) -> tuple:
         return min(_position(c["call_site_id"]) for c in graph.edges[node, callee]["calls"])
@@ -105,7 +110,7 @@ def _bfs(graph: nx.DiGraph, root: str):
         yield node, parent
         if is_dead_end(graph, node):
             continue
-        for child in _children(graph, node):
+        for child in children(graph, node):
             if child not in parent and allowed(child):
                 parent[child] = node
                 queue.append(child)

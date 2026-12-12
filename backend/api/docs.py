@@ -26,8 +26,12 @@ class OverBudget(Exception):
         self.info = info
 
 
-def document(analysis: Analysis, function_id: str, level_number: int) -> tuple[FunctionDoc, str, dict | None]:
-    """(the doc, where it came from: memory, vercel or computed, what is left of today's budget if computed)."""
+def document(analysis: Analysis, function_id: str, level_number: int,
+             fresh: bool = False) -> tuple[FunctionDoc, str, dict | None]:
+    """(the doc, where it came from: memory, vercel or computed, what is left of today's budget if computed).
+
+    fresh: write a new doc even if one is cached ("Generate new explanation"), and replace the cached one.
+    """
     symbols = {s.id: s for s in analysis.extraction.symbols}
     subject, level = symbols[function_id], LEVELS[level_number]
     graph = build_graph(analysis.extraction.symbols, analysis.extraction.call_sites, analysis.resolution.edges)
@@ -36,14 +40,16 @@ def document(analysis: Analysis, function_id: str, level_number: int) -> tuple[F
                       analysis.resolution.registrations, analysis.resolution.entry_points)
     model = "fake" if settings.LLM_FAKE else settings.GEMINI_MODEL
     key = pack_hash(level, pack, model)
-    cached, source = DOCS.lookup(key)
-    if cached is not None:
-        return cached, source, None
+    if not fresh:
+        cached, source = DOCS.lookup(key)
+        if cached is not None:
+            return cached, source, None
     allowed, budget = BUDGET.spend(analysis.repo, settings.DOCS_PER_REPO_PER_DAY, settings.DOCS_PER_DAY)
     if not allowed:
         raise OverBudget(budget)
     system, user = prompt(subject, level, pack)
-    reply = generate_json(system, user, draft_schema(pack))
+    # a regenerated doc is asked for with more variety: the same temperature gives nearly the same words
+    reply = generate_json(system, user, draft_schema(pack), temperature=0.8 if fresh else 0.2)
     try:
         draft = DocDraft.model_validate_json(reply)
     except ValidationError as e:

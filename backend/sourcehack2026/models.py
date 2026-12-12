@@ -120,8 +120,19 @@ class Claim(BaseModel):        # one statement in a doc
     evidence_ids: list[str]    # restricted to this function's ids with an enum
     symbols: list[str]         # names it mentions, checked against the parsed symbols
 
+class ExampleStep(BaseModel):  # one step of an example run
+    line: int                  # the line it runs, numbered as in the evidence
+    text: str
+    evidence_ids: list[str]    # the evidence that holds that line
+
+class Example(BaseModel):      # one run of the function, on inputs the LLM picks (decided 2026-12-12)
+    scenario: str              # the example inputs
+    steps: list[ExampleStep]   # in the order they run
+    result: str                # what the run returns or changes
+
 class DocDraft(BaseModel):     # the only schema Gemini fills in
     claims: list[Claim]
+    example: Example | None = None  # draft_schema makes it required for Gemini
 
 class FunctionDoc(BaseModel):  # what the API returns, assembled by our code
     symbol_id: str
@@ -130,6 +141,8 @@ class FunctionDoc(BaseModel):  # what the API returns, assembled by our code
     level: int = 3             # 1 "like I'm five" ... 5 "35 years in"
     evidence: list[Evidence] = []  # what the claims cite
     model: str = ""
+    example: Example | None = None  # only the steps that passed the checks
+    dropped_steps: list[ExampleStep] = []  # their line isn't in the evidence they cite
 
 
 class SourceFile(BaseModel):  # one file at one commit, cached for building evidence

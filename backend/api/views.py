@@ -11,6 +11,7 @@ from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages
 from analysis.csharp.unknowns import stop_rule
 from analysis.docs import LEVELS
+from analysis.tree import FUNCTION_KINDS, TreeBuilder, program_functions
 from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
 from api.cache import ANALYSES, MINUTE, PACKAGES
@@ -100,30 +101,29 @@ def unknowns(request):
         return JsonResponse({'message':'Internal server error'},status=500)
 
 
-_FUNCTION_KINDS = {"method", "constructor", "function", "lambda"}
-
-
 @require_http_methods(["POST"])
 @csrf_exempt
 def docs(request):
     """A function's doc at one depth level (1 "like I'm five" ... 5 "35 years in"), every sentence cited.
 
-    Body: repo_url, branch or commit, function_id, level. Cached docs are free; new ones spend today's
-    per-repository and total budgets (api/budget.py).
+    Body: repo_url, branch or commit, function_id, level, optional fresh (true: write a new doc even if one is
+    cached). Cached docs are free; new ones spend today's per-repository and total budgets (api/budget.py).
     """
     try:
         body = json.loads(request.body)
-        function_id, level = body.get('function_id'), body.get('level', 3)
+        function_id, level, fresh = body.get('function_id'), body.get('level', 3), body.get('fresh', False)
+        if type(fresh) is not bool:
+            return JsonResponse({'message': 'fresh must be true or false'}, status=400)
         if not isinstance(function_id, str) or not function_id:
             return JsonResponse({'message': 'function_id must be a node id from the analysis'}, status=400)
         if type(level) is not int or level not in LEVELS:
             return JsonResponse({'message': f'level must be one of {sorted(LEVELS)}'}, status=400)
         analysis, _ = load_analysis(body)
         symbol = next((s for s in analysis.extraction.symbols if s.id == function_id), None)
-        if symbol is None or symbol.kind not in _FUNCTION_KINDS:
+        if symbol is None or symbol.kind not in FUNCTION_KINDS:
             return JsonResponse({'message': f'{function_id!r} is not a function in commit {analysis.commit}'}, status=400)
         try:
-            doc, cache, budget = document(analysis, function_id, level)
+            doc, cache, budget = document(analysis, function_id, level, fresh=fresh)
         except OverBudget as e:
             limit = 'this repository' if e.info['limit'] == 'repository' else 'the whole app'
             return JsonResponse({'message': f"Today's budget of new docs for {limit} is used up; docs already "
@@ -136,6 +136,36 @@ def docs(request):
         return JsonResponse({'message': e.message}, status=e.status)
     except Exception as e:
         logging.getLogger(__name__).exception("docs failed.Cause:"+str(e))
+        return JsonResponse({'message':'Internal server error'},status=500)
+
+
+@require_http_methods(["POST"])
+@csrf_exempt
+def tree(request):
+    """Functions with their call trees, for the page: Program.cs's functions, or the one `root` names.
+
+    Body: repo_url, branch or commit, optional root (a function id), optional depth (1-8, default 4).
+    """
+    try:
+        body = json.loads(request.body)
+        root, depth = body.get('root'), body.get('depth', 4)
+        if type(depth) is not int or not 1 <= depth <= 8:
+            return JsonResponse({'message': 'depth must be a whole number from 1 to 8'}, status=400)
+        analysis, cache = load_analysis(body)
+        symbols = {s.id: s for s in analysis.extraction.symbols}
+        if root is not None and (not isinstance(root, str) or root not in symbols
+                                 or symbols[root].kind not in FUNCTION_KINDS):
+            return JsonResponse({'message': f'{root!r} is not a function in commit {analysis.commit}'}, status=400)
+        graph = build_graph(analysis.extraction.symbols, analysis.extraction.call_sites, analysis.resolution.edges)
+        rule = stop_rule(analysis.extraction.usings, analysis.packages, analysis.extraction.symbols)
+        builder = TreeBuilder(graph, symbols, rule, depth)
+        roots = [root] if root else program_functions(analysis.extraction.symbols)
+        return JsonResponse({'repo': analysis.repo, 'commit': analysis.commit, 'cache': cache,
+                             'roots': [builder.tree(r) for r in roots], **summary(analysis)})
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
+    except Exception as e:
+        logging.getLogger(__name__).exception("tree failed.Cause:"+str(e))
         return JsonResponse({'message':'Internal server error'},status=500)
 
 

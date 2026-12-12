@@ -21,10 +21,11 @@ from dataclasses import dataclass
 
 import networkx as nx
 
+from analysis.explore import children, continues_chain
 from analysis.graph import chain_to_entry
-from sourcehack2026.models import Claim, DocDraft, Evidence, FunctionDoc, Location, Registration, Symbol
+from sourcehack2026.models import Claim, DocDraft, Evidence, ExampleStep, FunctionDoc, Location, Registration, Symbol
 
-PROMPT_VERSION = 1  # bump when the prompt changes in a way that should rewrite cached docs
+PROMPT_VERSION = 2  # bump when the prompt changes in a way that should rewrite cached docs
 MAX_EVIDENCE_CHARS = 24_000
 MAX_SNIPPET_LINES = 80
 SECTIONS = ["description", "parameter", "usage", "exception", "risk"]
@@ -93,13 +94,24 @@ def build_pack(graph: nx.DiGraph, symbols: dict[str, Symbol], function_id: str, 
                 included.append(callee)
     if level.unknowns:
         for node in included:
-            for dead_end in graph.successors(node):
+            last = None  # (file, line, name, index in pack) of the unknown added last
+            for dead_end in children(graph, node):  # source order
                 if graph.nodes[dead_end].get("kind") != "unresolved":
                     continue
                 text = describe_unknown(dead_end, graph.nodes[dead_end], graph.edges[node, dead_end])
-                if text:
-                    file, line = _call_site(dead_end)
-                    add("unknown", Location(file=file, start_line=line, end_line=line), f"UNKNOWN: {text}", node)
+                if not text:
+                    continue
+                name = graph.nodes[dead_end].get("name") or ""
+                file, line = _call_site(dead_end)
+                if last and last[:2] == (file, line) and last[3] == len(pack) - 1 and continues_chain(last[2], name):
+                    # A.B().C(): one piece of evidence, with the reason the chain's first call gave
+                    first = pack[-1]
+                    pack[-1] = first.model_copy(update={"text": first.text.replace(f"`{last[2]}`", f"`{name}`", 1)})
+                    last = (file, line, name, len(pack) - 1)
+                    continue
+                before = len(pack)
+                add("unknown", Location(file=file, start_line=line, end_line=line), f"UNKNOWN: {text}", node)
+                last = (file, line, name, before) if len(pack) > before else None
     return pack
 
 
@@ -123,18 +135,26 @@ def prompt(subject: Symbol, level: Level, pack: list[Evidence]) -> tuple[str, st
         f"- Write at most {level.max_claims} claims. Sections: description (what it does), parameter (one per "
         "parameter), usage (how and where it is called), exception (what it throws or lets through), "
         "risk (costly, unsafe or surprising behaviour). Leave out sections the evidence says nothing about.\n"
-        "- symbols: the code names a claim mentions, exactly as they appear in the evidence it cites; [] for none."
+        "- symbols: the code names a claim mentions, exactly as they appear in the evidence it cites; [] for none.\n"
+        "- example: one run of the function on concrete, realistic inputs that you choose, for the same reader. "
+        "scenario: those inputs. steps: what happens, in the order it runs; each step gives the line number it runs "
+        "(the number before | in the evidence) and cites the evidence that holds that line. Follow calls into the "
+        "functions whose code is in the evidence. When the run reaches code marked UNKNOWN, say that what happens "
+        f"there is unknown and why. result: what the run returns or changes. At most {level.max_claims} steps."
     )
     body = "\n\n".join(f"[{e.id}] {e.kind}, {e.location.file}:{e.location.start_line}\n{e.text}" for e in pack)
     return system, f"Document `{subject.name}` ({subject.id}).\n<evidence>\n{body}\n</evidence>"
 
 
 def draft_schema(pack: list[Evidence]) -> dict:
-    """DocDraft's JSON schema, with evidence_ids limited to this pack's ids and at least one per claim."""
+    """DocDraft's JSON schema: evidence_ids limited to this pack's ids, at least one each; the example required."""
     schema = DocDraft.model_json_schema()
-    ids = schema["$defs"]["Claim"]["properties"]["evidence_ids"]
-    ids["items"] = {"type": "string", "enum": [e.id for e in pack]}
-    ids["minItems"] = 1
+    for cites in ("Claim", "ExampleStep"):
+        ids = schema["$defs"][cites]["properties"]["evidence_ids"]
+        ids["items"] = {"type": "string", "enum": [e.id for e in pack]}
+        ids["minItems"] = 1
+    schema["properties"]["example"] = {"$ref": "#/$defs/Example"}
+    schema["required"] = ["claims", "example"]
     return schema
 
 
@@ -150,8 +170,21 @@ def check(subject: Symbol, level: Level, pack: list[Evidence], draft: DocDraft, 
         ok = claim.text.strip() and cited and len(cited) == len(claim.evidence_ids) and names_found
         (kept if ok else unverified).append(claim)
     kept.sort(key=lambda c: SECTIONS.index(c.section))
+    example, steps, dropped = None, [], []
+    if draft.example is not None:
+        for step in draft.example.steps[:level.max_claims * 2]:
+            (steps if _step_ok(step, by_id) else dropped).append(step)
+        if steps:
+            example = draft.example.model_copy(update={"steps": steps})
     return FunctionDoc(symbol_id=subject.id, claims=kept, unverified=unverified, level=level.number,
-                       evidence=pack, model=model)
+                       evidence=pack, model=model, example=example, dropped_steps=dropped)
+
+
+def _step_ok(step: ExampleStep, by_id: dict[str, Evidence]) -> bool:
+    """A step's citations exist, and one of them shows the line it says it runs."""
+    cited = [by_id[i] for i in step.evidence_ids if i in by_id]
+    return bool(step.text.strip() and cited and len(cited) == len(step.evidence_ids)
+                and any(f"\n{step.line}|" in e.text for e in cited))
 
 
 # ---- helpers ---------------------------------------------------------------------------------

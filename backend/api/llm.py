@@ -1,13 +1,14 @@
 """The only module that talks to Gemini (free tier: never enable billing; Google may use what is sent).
 
-LLM_FAKE=1 answers without calling Gemini (tests, offline work, saving the daily quota): one claim
-citing the first evidence id, clearly marked as fake.
+LLM_FAKE=1 answers without calling Gemini (tests, offline work, saving the daily quota): a description,
+a risk and a one-step example, all citing the first evidence and clearly marked as fake.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 
 from django.conf import settings
 
@@ -21,10 +22,10 @@ class LLMUnavailable(Exception):
 _client = None
 
 
-def generate_json(system: str, user: str, schema: dict) -> str:
+def generate_json(system: str, user: str, schema: dict, temperature: float = 0.2) -> str:
     """Gemini's reply as JSON text that follows `schema`."""
     if settings.LLM_FAKE:
-        return _fake(schema)
+        return _fake(user, schema)
     global _client
     try:
         if _client is None:
@@ -35,7 +36,7 @@ def generate_json(system: str, user: str, schema: dict) -> str:
             system_instruction=system,
             input=user,
             response_format={"type": "text", "mime_type": "application/json", "schema": schema},
-            generation_config={"temperature": 0.2},
+            generation_config={"temperature": temperature},
             store=False,  # don't keep the conversation on Google's side
             timeout=90,
         )
@@ -45,10 +46,18 @@ def generate_json(system: str, user: str, schema: dict) -> str:
         raise LLMUnavailable(f"{type(e).__name__}: {str(e)[:200]}") from e
 
 
-def _fake(schema: dict) -> str:
+def _fake(user: str, schema: dict) -> str:
     first = schema["$defs"]["Claim"]["properties"]["evidence_ids"]["items"]["enum"][0]
-    return json.dumps({"claims": [{"section": "description", "evidence_ids": [first], "symbols": [],
-                                   "text": "(fake LLM) This is where Gemini's description goes."}]})
+    numbered = re.search(r"^(\d+)\|", user, re.M)  # the first numbered line of the first evidence
+    line = int(numbered.group(1)) if numbered else 0
+    return json.dumps({
+        "claims": [{"section": "description", "evidence_ids": [first], "symbols": [],
+                    "text": "(fake LLM) This is where Gemini's description goes."},
+                   {"section": "risk", "evidence_ids": [first], "symbols": [],
+                    "text": "(fake LLM) This is where a risk goes."}],
+        "example": {"scenario": "(fake LLM) Example inputs.", "result": "(fake LLM) What the run returns.",
+                    "steps": [{"line": line, "evidence_ids": [first], "text": "(fake LLM) The first step."}]},
+    })
 
 
 def configured() -> bool:

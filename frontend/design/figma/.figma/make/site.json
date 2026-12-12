@@ -1,0 +1,10 @@
+{
+  "description": "Enter two values to reveal Kotlin println documentation alongside an interactive graph with hover-enlarged nodes, helping learners explore the function and its connections.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

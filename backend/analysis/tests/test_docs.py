@@ -3,7 +3,7 @@ import unittest
 from analysis.csharp import extract, resolve
 from analysis.docs import LEVELS, MAX_EVIDENCE_CHARS, build_pack, check, draft_schema, pack_hash, prompt
 from analysis.graph import build_graph
-from sourcehack2026.models import Claim, DocDraft
+from sourcehack2026.models import Claim, DocDraft, Example, ExampleStep
 
 APP = {
     "App/Program.cs": b"""using App;
@@ -82,6 +82,15 @@ class PackTest(unittest.TestCase):
         self.assertEqual(pack(3)[0].kind, "code")
 
 
+class ChainTest(unittest.TestCase):
+    def test_a_call_chain_is_one_piece_of_evidence(self):
+        info = APP["App/Info.cs"].replace(b"Lookup.Find(name);", b"Lookup.Find(name).Trim().ToUpper();")
+        pack, _ = make(dict(APP, **{"App/Info.cs": info}))
+        unknowns = [e.text for e in pack(3) if e.kind == "unknown"]
+        self.assertEqual(unknowns, ["UNKNOWN: `Lookup.Find(name).Trim().ToUpper`: Lookup is not in the parsed code.",
+                                    "UNKNOWN: `ua.Trim`: string is not in the parsed code."])
+
+
 class SelfAdjustingTest(unittest.TestCase):
     def test_the_key_changes_only_when_the_evidence_does(self):
         pack, _ = make()
@@ -99,8 +108,28 @@ class ClaimsTest(unittest.TestCase):
         self.subject = symbols[DESCRIBE]
 
     def test_schema_allows_only_this_packs_ids(self):
-        ids = draft_schema(self.pack(3))["$defs"]["Claim"]["properties"]["evidence_ids"]
-        self.assertEqual((ids["items"]["enum"], ids["minItems"]), (["E1", "E2", "E3", "E4"], 1))
+        schema = draft_schema(self.pack(3))
+        for cites in ("Claim", "ExampleStep"):
+            ids = schema["$defs"][cites]["properties"]["evidence_ids"]
+            self.assertEqual((ids["items"]["enum"], ids["minItems"]), (["E1", "E2", "E3", "E4"], 1))
+        self.assertEqual(schema["required"], ["claims", "example"])  # Gemini always writes the example
+        self.assertEqual(schema["properties"]["example"], {"$ref": "#/$defs/Example"})
+
+    def test_example_steps_must_show_the_line_they_run(self):
+        pack = self.pack(3)  # E1: Describe, lines 5-9; E2: Normalize, line 10
+        step = lambda line, ids: ExampleStep(line=line, text=f"runs line {line}", evidence_ids=ids)
+        draft = DocDraft(claims=[], example=Example(scenario="ua = ' Firefox '", result="the found name", steps=[
+            step(7, ["E1"]),
+            step(10, ["E1", "E2"]),  # the line is in E2: enough
+            step(10, ["E1"]),        # line 10 isn't in E1
+            step(8, ["E9"]),         # no such evidence
+        ]))
+        doc = check(self.subject, LEVELS[3], pack, draft, "m")
+        self.assertEqual([s.line for s in doc.example.steps], [7, 10])
+        self.assertEqual([(s.line, s.evidence_ids) for s in doc.dropped_steps], [(10, ["E1"]), (8, ["E9"])])
+        self.assertEqual(doc.example.scenario, "ua = ' Firefox '")
+        nothing_checks_out = DocDraft(claims=[], example=Example(scenario="x", result="y", steps=[step(99, ["E1"])]))
+        self.assertIsNone(check(self.subject, LEVELS[3], pack, nothing_checks_out, "m").example)
 
     def test_the_prompt_fences_the_repository_text(self):
         system, user = prompt(self.subject, LEVELS[1], self.pack(1))

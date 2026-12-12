@@ -45,7 +45,7 @@ _DOTNET_TYPES = {
     "ILogger", "ILoggerFactory", "IConfiguration", "IConfigurationSection", "IServiceCollection",
     "IServiceProvider", "IServiceScope", "IServiceScopeFactory", "IApplicationBuilder", "WebApplication",
     "WebApplicationBuilder", "IHostEnvironment", "IWebHostEnvironment", "IOptions", "IOptionsMonitor",
-    "DbContext", "DbSet", "ModelBuilder", "EntityTypeBuilder", "DatabaseFacade", "IMemoryCache",
+    "DbContext", "DbContextOptions", "DbContextOptionsBuilder", "DbSet", "ModelBuilder", "EntityTypeBuilder", "DatabaseFacade", "IMemoryCache",
     "IDistributedCache", "IHttpClientFactory", "Results", "TypedResults", "IResult", "IActionResult",
     "ActionResult", "ControllerBase", "ProblemDetails", "RequestDelegate", "IDataProtector",
     "IDataProtectionProvider", "JsonWebTokenHandler", "SecurityTokenDescriptor", "RateLimitPartition",
@@ -68,9 +68,12 @@ def classify(reason: str, callee_text: str, usings: list[str], packages: list[Pa
     """
     not_parsed = [p.package for p in packages if p.status != "expanded" and not never_expanded(p.package)]
     # DotNetEnv.Env.Load() names its package; otherwise the file's usings say which packages it may be in
-    into = matching_packages([], callee_text, not_parsed) or matching_packages(usings, callee_text, not_parsed)
+    named = matching_packages([], callee_text, not_parsed)
     if _RESOLVER_GAP.search(reason):
-        return Unknown("resolver", into)
+        # the type is unknown, so the usings are no evidence: db.Database.Migrate() isn't Redis's because
+        # the file also uses StackExchange.Redis
+        return Unknown("resolver", named)
+    into = named or matching_packages(usings, callee_text, not_parsed)
     match = _OUTSIDE_TYPE.search(reason)
     if match and _is_dotnet(match.group(1) or match.group(2)):
         return None
