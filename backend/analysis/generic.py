@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
@@ -75,9 +76,16 @@ _PY_FROM = re.compile(r"^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)
 _IMPORT_LINE = re.compile(r"^import (\S+) from (\S+)$")
 
 
-@cache
+_local = threading.local()
+
+
 def _pack():
-    return pack_with_config(PackConfig(cache_dir=_CACHE_DIR) if _CACHE_DIR else None)
+    """One pack per thread: its native object refuses use from any thread but the one that made it, and
+    runserver answers each request on its own thread. The Languages it returns can be shared: _language keeps
+    its cache."""
+    if not hasattr(_local, "pack"):
+        _local.pack = pack_with_config(PackConfig(cache_dir=_CACHE_DIR) if _CACHE_DIR else None)
+    return _local.pack
 
 
 @cache

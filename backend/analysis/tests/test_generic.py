@@ -9,9 +9,11 @@ Each version is the same small order pipeline, with the same planted cases:
 TRUTH is what the program does when it runs, written by hand. The tests pin what we find against it:
 every truth edge found except the KNOWN_MISSING ones, and nothing else except the KNOWN_EXTRA ones.
 """
+import threading
 import unittest
 from pathlib import Path
 
+from analysis import generic
 from analysis.generic import extract, resolve
 from analysis.languages import classify
 
@@ -141,3 +143,23 @@ class RosettaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThreadTest(unittest.TestCase):
+    def test_a_request_thread_can_load_a_language(self):
+        """runserver answers each request on its own thread, and the pack's native object refuses use from any
+        thread but the one that made it: a PanicException, which Django cannot catch (it is not an Exception)."""
+        generic._pack()  # made here first, as the first request would
+        outcome = []
+
+        def load():
+            try:
+                generic._pack().language("python")
+                outcome.append("ok")
+            except BaseException as e:
+                outcome.append(type(e).__name__)
+
+        thread = threading.Thread(target=load)
+        thread.start()
+        thread.join()
+        self.assertEqual(outcome, ["ok"])
