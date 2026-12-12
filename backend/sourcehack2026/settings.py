@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import secrets
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -45,13 +46,22 @@ LLM_FAKE = os.environ.get("LLM_FAKE", "") == "1"  # answer without calling Gemin
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-a^dyp)504%=3g7ypygo$njg!*z$@tt1u&-f5-owzd%o_(bbawf'
+# Vercel sets VERCEL=1 in builds and functions. Locally nothing below changes.
+ON_VERCEL = bool(os.environ.get("VERCEL"))
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# The committed key is public, so Vercel never uses it. Without DJANGO_SECRET_KEY each instance makes its
+# own: nothing signed outlives a request here (no logins, no sessions, the API views are csrf_exempt).
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or (
+    secrets.token_urlsafe(50) if ON_VERCEL
+    else 'django-insecure-a^dyp)504%=3g7ypygo$njg!*z$@tt1u&-f5-owzd%o_(bbawf')
 
-ALLOWED_HOSTS = ['*']#!!!!!!
+# Off on Vercel unless DJANGO_DEBUG=1: debug pages show settings and code to anyone.
+DEBUG = os.environ.get("DJANGO_DEBUG", "0" if ON_VERCEL else "1") == "1"
+
+# A leading dot allows every subdomain. Add a custom domain through DJANGO_ALLOWED_HOSTS (comma-separated).
+ALLOWED_HOSTS = ['*'] if DEBUG else [
+    host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", ".vercel.app,localhost,127.0.0.1").split(",")
+    if host.strip()]
 
 
 # Application definition

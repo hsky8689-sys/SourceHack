@@ -1,0 +1,21 @@
+# Files `vercel deploy` must never upload from this folder. Git deploys never see them anyway.
+# Secrets: backend/.env holds GEMINI_API_KEY. Vercel reads its own environment variables instead.
+.env
+.env.*
+!.env.example
+
+# Local environments, builds and data: Vercel installs and builds its own
+.venv
+venv
+node_modules
+dist
+__pycache__
+db.sqlite3
+
+# Not app code
+.idea
+.vercel
+reports
+research_notes
+docs
+CLAUDE.md

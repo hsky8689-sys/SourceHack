@@ -21,3 +21,6 @@ dist/
 # Tools
 .idea/
 .vercel/
+
+.vercel
+.env*
