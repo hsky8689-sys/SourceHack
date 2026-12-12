@@ -22,11 +22,22 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Local secrets (GEMINI_API_KEY, GITHUB_TOKEN). Variables already set win, so Vercel's settings take precedence.
 load_dotenv(BASE_DIR / ".env")
 
+def _whole_number(name: str, default: int) -> int:
+    value = os.environ.get(name, str(default))
+    if not value.strip().isdigit():
+        raise ImproperlyConfigured(f"{name} must be a whole number, 0 or more, not {value!r}")
+    return int(value)
+
+
 # Framework expansion: how many NuGet packages one analysis may download and parse. 0 turns expansion off.
-_max_packages = os.environ.get("MAX_PACKAGES", "5")
-if not _max_packages.strip().isdigit():
-    raise ImproperlyConfigured(f"MAX_PACKAGES must be a whole number of packages, 0 or more, not {_max_packages!r}")
-MAX_PACKAGES = int(_max_packages)
+MAX_PACKAGES = _whole_number("MAX_PACKAGES", 5)
+
+# Docs (Gemini, free tier). New docs a day, counted per repository and in total; cached docs are free.
+# There is no login, so limits are per project, never per IP: keep DOCS_PER_DAY under the model's free daily quota.
+DOCS_PER_REPO_PER_DAY = _whole_number("DOCS_PER_REPO_PER_DAY", 25)
+DOCS_PER_DAY = _whole_number("DOCS_PER_DAY", 100)
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+LLM_FAKE = os.environ.get("LLM_FAKE", "") == "1"  # answer without calling Gemini
 
 
 # Quick-start development settings - unsuitable for production

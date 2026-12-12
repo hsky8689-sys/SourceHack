@@ -10,9 +10,12 @@ from django.views.decorators.http import require_http_methods
 from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages
 from analysis.csharp.unknowns import stop_rule
+from analysis.docs import LEVELS
 from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
 from api.cache import ANALYSES, MINUTE, PACKAGES
+from api.docs import OverBudget, document
+from api.llm import LLMUnavailable
 from api.sources import HttpSources
 from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
 from sourcehack2026.models import Analysis, Extraction
@@ -94,6 +97,45 @@ def unknowns(request):
         return JsonResponse({'message': e.message}, status=e.status)
     except Exception as e:
         logging.getLogger(__name__).exception("unknowns failed.Cause:"+str(e))
+        return JsonResponse({'message':'Internal server error'},status=500)
+
+
+_FUNCTION_KINDS = {"method", "constructor", "function", "lambda"}
+
+
+@require_http_methods(["POST"])
+@csrf_exempt
+def docs(request):
+    """A function's doc at one depth level (1 "like I'm five" ... 5 "35 years in"), every sentence cited.
+
+    Body: repo_url, branch or commit, function_id, level. Cached docs are free; new ones spend today's
+    per-repository and total budgets (api/budget.py).
+    """
+    try:
+        body = json.loads(request.body)
+        function_id, level = body.get('function_id'), body.get('level', 3)
+        if not isinstance(function_id, str) or not function_id:
+            return JsonResponse({'message': 'function_id must be a node id from the analysis'}, status=400)
+        if type(level) is not int or level not in LEVELS:
+            return JsonResponse({'message': f'level must be one of {sorted(LEVELS)}'}, status=400)
+        analysis, _ = load_analysis(body)
+        symbol = next((s for s in analysis.extraction.symbols if s.id == function_id), None)
+        if symbol is None or symbol.kind not in _FUNCTION_KINDS:
+            return JsonResponse({'message': f'{function_id!r} is not a function in commit {analysis.commit}'}, status=400)
+        try:
+            doc, cache, budget = document(analysis, function_id, level)
+        except OverBudget as e:
+            limit = 'this repository' if e.info['limit'] == 'repository' else 'the whole app'
+            return JsonResponse({'message': f"Today's budget of new docs for {limit} is used up; docs already "
+                                            f"written still load. It resets at {e.info['resets']}.", **e.info}, status=429)
+        except LLMUnavailable as e:
+            logging.getLogger(__name__).warning("docs: Gemini failed: %s", e)
+            return JsonResponse({'message': 'Gemini did not answer, try again later'}, status=502)
+        return JsonResponse({**doc.model_dump(), 'level_name': LEVELS[level].name, 'cache': cache, 'budget': budget})
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
+    except Exception as e:
+        logging.getLogger(__name__).exception("docs failed.Cause:"+str(e))
         return JsonResponse({'message':'Internal server error'},status=500)
 
 

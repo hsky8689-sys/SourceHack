@@ -103,6 +103,8 @@ class Evidence(BaseModel):     # a numbered snippet the LLM may cite
     id: str                    # "E3"
     location: Location
     text: str
+    kind: Literal["code", "library-code", "unknown", "registration", "chain"] = "code"
+    symbol_id: str | None = None  # the function the snippet is from
 
 class Finding(BaseModel):      # made by a detector, never by the LLM
     rule: str                  # "expensive-object-in-scoped-service"
@@ -125,3 +127,10 @@ class FunctionDoc(BaseModel):  # what the API returns, assembled by our code
     symbol_id: str
     claims: list[Claim]        # passed every check
     unverified: list[Claim]    # failed a check: hidden in the UI, kept for debugging
+    level: int = 3             # 1 "like I'm five" ... 5 "35 years in"
+    evidence: list[Evidence] = []  # what the claims cite
+    model: str = ""
+
+
+class SourceFile(BaseModel):  # one file at one commit, cached for building evidence
+    text: str

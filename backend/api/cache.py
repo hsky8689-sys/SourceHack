@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from vercel.cache import get_cache
 from vercel.cache.context import get_context
 
-from sourcehack2026.models import Analysis, ExpandedPackage
+from sourcehack2026.models import Analysis, ExpandedPackage, FunctionDoc, SourceFile
 
 log = logging.getLogger(__name__)
 
@@ -218,12 +218,18 @@ class TieredCache(Generic[M]):
         return f"{self.name}:{CODE_VERSION}:{key}"
 
 
-_VERCEL = VercelRuntimeCache(namespace="sourcehack2026")  # on Hobby, all of a team's projects share one cache
+VERCEL = _VERCEL = VercelRuntimeCache(namespace="sourcehack2026")  # on Hobby, all of a team's projects share one cache
 
-# Together at most 64 MB of JSON, about 280 MB in memory: well inside a Vercel function's 2 GB.
+# Together at most 104 MB of JSON, about 460 MB in memory: inside a Vercel function's 2 GB.
 # Analyses by "owner/repo@sha". A commit never changes; failures inside it may pass (see views.py).
 ANALYSES: TieredCache[Analysis] = TieredCache(
     "analysis", Analysis, max_entries=16, max_bytes=48_000_000, ttl=7 * DAY, remote=_VERCEL)
 # Parsed libraries by "name@version", shared by every repository that uses them.
 PACKAGES: TieredCache[ExpandedPackage] = TieredCache(
     "package", ExpandedPackage, max_entries=32, max_bytes=16_000_000, ttl=30 * DAY, remote=_VERCEL)
+# Docs by the hash of their evidence (analysis/docs.py), not by commit: unchanged evidence keeps its doc.
+DOCS: TieredCache[FunctionDoc] = TieredCache(
+    "doc", FunctionDoc, max_entries=512, max_bytes=16_000_000, ttl=30 * DAY, remote=_VERCEL)
+# Source files by "owner/repo@commit:path", read when building evidence.
+SOURCES: TieredCache[SourceFile] = TieredCache(
+    "source", SourceFile, max_entries=256, max_bytes=24_000_000, ttl=30 * DAY, remote=_VERCEL)

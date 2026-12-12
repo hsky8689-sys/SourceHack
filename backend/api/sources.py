@@ -1,5 +1,6 @@
 """The network side of framework expansion: nuget.org and GitHub, behind analysis.csharp.packages.Sources."""
 import zipfile
+from urllib.parse import quote
 
 import requests
 
@@ -39,3 +40,11 @@ class HttpSources:
             return get_zipball_content(content, max_total_bytes)
         except zipfile.BadZipFile:  # an error page: rate limit, or a ref that doesn't exist
             return None
+
+
+def file_text(owner: str, repo: str, ref: str, path: str) -> str | None:
+    """One file at one commit, from raw.githubusercontent.com: not counted against the GitHub API limit."""
+    response = requests.get(f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{quote(path)}", timeout=TIMEOUT)
+    if response.status_code != 200:
+        return None
+    return response.content.decode("utf-8-sig", errors="replace")
