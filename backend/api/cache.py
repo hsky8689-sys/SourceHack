@@ -56,7 +56,7 @@ def _code_version() -> str:
         for path in paths:
             digest.update(path.relative_to(backend).as_posix().encode())
             digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
-        for package in ("tree-sitter", "tree-sitter-c-sharp"):
+        for package in ("tree-sitter", "tree-sitter-c-sharp", "tree-sitter-language-pack"):
             digest.update(f"{package}=={version(package)}".encode())
     except OSError:  # source files not shipped: fall back to one cache per deployment
         return os.environ.get("VERCEL_DEPLOYMENT_ID", "dev")

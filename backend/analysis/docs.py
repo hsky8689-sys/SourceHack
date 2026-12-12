@@ -124,10 +124,15 @@ def pack_hash(level: Level, pack: list[Evidence], fake: bool = False) -> str:
     return digest.hexdigest()
 
 
+_LANGUAGE_NAMES = {"csharp": "C#", "python": "Python", "javascript": "JavaScript", "typescript": "TypeScript",
+                   "tsx": "TypeScript (TSX)", "java": "Java", "go": "Go", "php": "PHP"}
+
+
 def prompt(subject: Symbol, level: Level, pack: list[Evidence]) -> tuple[str, str]:
     """(system instruction, input). Repository text is fenced as data: it may try to give instructions."""
     system = (
-        "You write documentation for one function of a C# codebase, for one specific reader.\n"
+        f"You write documentation for one function of a {_LANGUAGE_NAMES.get(subject.language, subject.language)} "
+        "codebase, for one specific reader.\n"
         f"The reader: {level.reader}\n"
         "Rules:\n"
         "- Use only the evidence. Every claim cites the ids of the evidence that supports it.\n"

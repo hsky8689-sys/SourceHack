@@ -120,3 +120,34 @@ class DocsViewTest(SimpleTestCase):
         self.assertEqual(self.post(level="3").status_code, 400)
         self.assertEqual(self.post(function_id="App.InfoService").status_code, 400)  # a class, not a function
         self.assertEqual(self.post(function_id="App.Nope()").status_code, 400)
+
+
+@override_settings(LLM_FAKE=True, DOCS_PER_REPO_PER_DAY=5, DOCS_PER_DAY=50)
+class DebugGenerateGuardTest(SimpleTestCase):
+    """Temporary (remove with the guard): with DEBUG on, the LLM runs only for "generate_response": true."""
+
+    setUp, post = DocsViewTest.setUp, DocsViewTest.post  # the same fixtures, without running its tests again
+
+    @override_settings(DEBUG=True)
+    def test_without_the_flag_only_cached_docs_are_served_and_nothing_is_spent(self):
+        with mock.patch("api.docs.generate_json", wraps=llm.generate_json) as spy:
+            refused = self.post(level=3)
+            self.assertEqual(refused.status_code, 403)
+            self.assertEqual(refused.json()["code"], "generate_response_required")
+            spy.assert_not_called()
+            written = self.post(level=3, generate_response=True).json()
+        self.assertEqual((written["cache"], written["budget"]["repo_left"]), ("computed", 4))  # the 403 cost nothing
+        self.assertEqual(self.post(level=3).json()["cache"], "memory")  # a written doc loads without the flag
+
+    @override_settings(DEBUG=True)
+    def test_a_fresh_doc_needs_the_flag_too(self):
+        self.post(level=3, generate_response=True)
+        self.assertEqual(self.post(level=3, fresh=True).status_code, 403)
+        self.assertEqual(self.post(level=3, fresh=True, generate_response=True).json()["cache"], "computed")
+
+    @override_settings(DEBUG=False)
+    def test_without_debug_no_flag_is_needed(self):
+        self.assertEqual(self.post(level=3).json()["cache"], "computed")
+
+    def test_the_flag_must_be_true_or_false(self):
+        self.assertEqual(self.post(generate_response="true").status_code, 400)

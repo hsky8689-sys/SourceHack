@@ -52,15 +52,24 @@ function FunctionPanel(props: Props) {
   const current = result?.key === key ? result : undefined
   const levelName = LEVELS.find((l) => l.number === level)?.name ?? ''
   const docKey = `${commit}|${fn.id}|${level}`
+  // Debug mode (temporary): the backend serves cached docs only, until a generate button asks for a new one.
+  const needsGenerate = current?.error?.code === 'generate_response_required'
 
   // A new doc replaces the cached one in api.ts; bumping `attempt` makes the effect pick it up.
   // If it fails (budget used up, Gemini down), the old doc comes back and the reason shows by the button.
   const regenerate = () => {
     setRegenerateError(null)
-    loadDoc(repoUrl, commit, fn.id, level, true).catch((error: ApiError) => {
+    loadDoc(repoUrl, commit, fn.id, level, true, true).catch((error: ApiError) => {
       setRegenerateError({ key: docKey, message: error.message })
       setAttempt((a) => a + 1)
     })
+    setAttempt((a) => a + 1)
+  }
+
+  // The first doc for this level, asked for by the user. The effect picks up the pending request; a failure
+  // (budget used up, Gemini down) shows where the doc would be.
+  const generate = () => {
+    loadDoc(repoUrl, commit, fn.id, level, false, true).catch(() => undefined)
     setAttempt((a) => a + 1)
   }
 
@@ -97,19 +106,19 @@ function FunctionPanel(props: Props) {
           </label>
           <button
             type="button"
-            onClick={regenerate}
-            disabled={!current?.doc}
+            onClick={current?.doc ? regenerate : generate}
+            disabled={!current?.doc && !needsGenerate}
             title={
               current?.doc?.budget
                 ? `Asks Gemini again: uses 1 of the ${current.doc.budget.repo_left} new explanations left today`
-                : 'Asks Gemini again: uses 1 of today\'s new explanations for this repository'
+                : `Asks Gemini${current?.doc ? ' again' : ''}: uses 1 of today's new explanations for this repository`
             }
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#6B38FB] hover:text-[#4C1D95] bg-[#F4F0FF] hover:bg-[#E9E1FF] rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={`w-3.5 h-3.5 ${current ? '' : 'animate-spin'}`}>
               <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
             </svg>
-            Generate new explanation
+            {needsGenerate ? 'Generate explanation' : 'Generate new explanation'}
           </button>
           <button
             type="button"
@@ -154,7 +163,11 @@ function FunctionPanel(props: Props) {
           }`}
         >
           {current.error.message}{' '}
-          {current.error.status !== 429 && (
+          {needsGenerate ? (
+            <button type="button" onClick={generate} className="underline text-[#6B38FB] cursor-pointer">
+              Generate explanation
+            </button>
+          ) : current.error.status !== 429 && (
             <button type="button" onClick={() => setAttempt(attempt + 1)} className="underline text-[#6B38FB] cursor-pointer">
               Try again
             </button>

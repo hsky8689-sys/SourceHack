@@ -3,21 +3,17 @@ import os
 import re
 import zipfile
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 import requests
 
+from analysis.languages import MAX_FILE_BYTES, classify  # noqa: F401  (MAX_FILE_BYTES: re-exported for tests)
+
 # Step 8 of docs/pipeline-sequence.md: unzip in memory, keep what the language adapters read.
-KEEP_EXTENSIONS = (".cs", ".csproj", ".props")  # C# sources, plus project files for the NuGet step
-SKIP_DIRS = {"bin", "obj", ".git", ".vs", "node_modules", "testresults"}  # build output and tooling
-GENERATED = re.compile(
-    r"\.(g|g\.i|designer)\.cs$"                  # source generators, WinForms/resx designers
-    r"|modelsnapshot\.cs$|(^|/)migrations/\d{14}_[^/]*\.cs$",  # EF Core migrations
-    re.IGNORECASE,
-)
-MAX_FILE_BYTES = 1_000_000     # a bigger source file is almost always generated
-MAX_TOTAL_BYTES = 50_000_000   # extraction runs at ~0.7 MB/s: keeps a request far below Vercel's 300 s
+# Which files, and in which language, is decided in analysis/languages.py.
+MAX_TOTAL_BYTES = 50_000_000   # C# extraction runs at ~0.7 MB/s: keeps a request far below Vercel's 300 s
 
 
 @dataclass
@@ -25,6 +21,8 @@ class RepoFiles:
     files: dict[str, bytes]    # repo-relative path -> contents: "src/Services/UserInfoService.cs"
     commit: str | None         # the commit GitHub zipped, for cache keys and the UI
     skipped: dict[str, int]    # reason -> number of files
+    languages: dict[str, str] = field(default_factory=dict)  # path -> language, sources and project files
+    census: dict[str, int] = field(default_factory=dict)     # language -> bytes of source kept
 
 
 def github_headers() -> dict[str, str]:
@@ -82,15 +80,19 @@ def fetch_github_zipball(owner,repo,branch):
         return {}
     content = response.content
     return content
-def get_zipball_content(zipball: bytes, max_total_bytes: int | None = None) -> RepoFiles:
+def get_zipball_content(zipball: bytes, max_total_bytes: int | None = None,
+                        languages: Collection[str] | None = None) -> RepoFiles:
     """Unzip a GitHub zipball in memory and keep the files the analysis reads.
 
     GitHub puts everything under one top folder, "owner-repo-1a2b3c4/"; it is stripped from the paths.
+    `languages` keeps only those languages (a NuGet library: C# only); None keeps every language we can analyze.
     Raises zipfile.BadZipFile when the bytes are not a zip (GitHub sent an error page instead).
     """
     limit = MAX_TOTAL_BYTES if max_total_bytes is None else max_total_bytes
     files: dict[str, bytes] = {}
+    kept_languages: dict[str, str] = {}
     skipped: Counter[str] = Counter()
+    census: Counter[str] = Counter()
     total = 0
     with zipfile.ZipFile(io.BytesIO(zipball)) as archive:
         commit = _commit(archive)
@@ -98,30 +100,23 @@ def get_zipball_content(zipball: bytes, max_total_bytes: int | None = None) -> R
             if info.is_dir():
                 continue
             path = info.filename.partition("/")[2]
-            reason = _skip_reason(path, info)
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                skipped["symlink"] += 1
+                continue
+            verdict = classify(path, info.file_size, lambda: archive.open(info).read(256), languages)
+            reason = verdict.skip
             if reason is None and total + info.file_size > limit:
                 reason = "over the total size limit"
             if reason is not None:
                 skipped[reason] += 1
                 continue
             files[path] = archive.read(info)
+            kept_languages[path] = verdict.language
             total += info.file_size
-    return RepoFiles(files=files, commit=commit, skipped=dict(skipped))
-
-
-def _skip_reason(path: str, info: zipfile.ZipInfo) -> str | None:
-    lower = path.lower()
-    if not lower.endswith(KEEP_EXTENSIONS):
-        return "not a C# or project file"
-    if any(part in SKIP_DIRS for part in lower.split("/")[:-1]):
-        return "build output or tooling"
-    if GENERATED.search(lower):
-        return "generated code"
-    if (info.external_attr >> 16) & 0o170000 == 0o120000:
-        return "symlink"
-    if info.file_size > MAX_FILE_BYTES:
-        return "too large"
-    return None
+            if verdict.role == "source":
+                census[verdict.language] += info.file_size
+    return RepoFiles(files=files, commit=commit, skipped=dict(skipped), languages=kept_languages,
+                     census=dict(census))
 
 
 def _commit(archive: zipfile.ZipFile) -> str | None:

@@ -22,10 +22,15 @@ FUNCTION_KINDS = {"method", "constructor", "function", "lambda"}
 MAX_NODES = 400
 
 
-def program_functions(symbols: list[Symbol]) -> list[str]:
-    """The project's functions declared in any Program.cs, by file and line."""
+def program_functions(symbols: list[Symbol], entry_points: dict[str, str] | None = None) -> list[str]:
+    """The project's functions declared in any Program.cs, by file and line.
+
+    A repo without Program.cs (no C#) starts at its `main` functions instead (analysis/generic.py).
+    """
     found = [s for s in symbols if s.origin == "project" and s.kind in FUNCTION_KINDS
              and PurePosixPath(s.location.file).name.lower() == "program.cs"]
+    if not found and entry_points:
+        found = [s for s in symbols if entry_points.get(s.id) == "main"]
     return [s.id for s in sorted(found, key=lambda s: (s.location.file, s.location.start_line))]
 
 
@@ -88,13 +93,15 @@ def _continues(previous: dict, unknown: dict) -> bool:
 
 def function_json(symbol: Symbol, symbols: dict[str, Symbol]) -> dict:
     owner = symbols.get(symbol.container_id or "")
-    name = "top-level statements" if symbol.name == "<Main>$" else symbol.name
+    name = "top-level statements" if symbol.name in ("<Main>$", "<module>") else symbol.name
     return {
         "id": symbol.id,
         "kind": symbol.kind,
         "name": name,
         "owner": owner.name if owner else None,
-        "parameters": [f"{type_} {param}" for param, type_ in symbol.parameters.items()],
+        "language": symbol.language,
+        # C# writes "string name"; the generic tier keeps an untyped parameter's type empty
+        "parameters": [f"{type_} {param}".strip() for param, type_ in symbol.parameters.items() if param != "<receiver>"],
         "signature": symbol.signature,
         "file": symbol.location.file,
         "line": symbol.location.start_line,
