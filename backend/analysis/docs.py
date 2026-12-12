@@ -25,7 +25,7 @@ from analysis.explore import children, continues_chain
 from analysis.graph import chain_to_entry
 from sourcehack2026.models import Claim, DocDraft, Evidence, ExampleStep, FunctionDoc, Location, Registration, Symbol
 
-PROMPT_VERSION = 2  # bump when the prompt changes in a way that should rewrite cached docs
+PROMPT_VERSION = 3  # bump when the prompt changes in a way that should rewrite cached docs
 MAX_EVIDENCE_CHARS = 24_000
 MAX_SNIPPET_LINES = 80
 SECTIONS = ["description", "parameter", "usage", "exception", "risk"]
@@ -147,7 +147,10 @@ def prompt(subject: Symbol, level: Level, pack: list[Evidence]) -> tuple[str, st
         "scenario: those inputs. steps: what happens, in the order it runs; each step gives the line number it runs "
         "(the number before | in the evidence) and cites the evidence that holds that line. Follow calls into the "
         "functions whose code is in the evidence. When the run reaches code marked UNKNOWN, say that what happens "
-        f"there is unknown and why. result: what the run returns or changes. At most {level.max_claims} steps."
+        f"there is unknown and why. result: what the run returns or changes. At most {level.max_claims} steps.\n"
+        "- In the example, a value the function reads from environment variables, configuration or a secret store, "
+        "and any password, key, token or connection string, is written as a placeholder in angle brackets, such as "
+        "<REDIS_HOST> or <password>. Never invent a realistic-looking value for one: readers take it for a leaked secret."
     )
     body = "\n\n".join(f"[{e.id}] {e.kind}, {e.location.file}:{e.location.start_line}\n{e.text}" for e in pack)
     return system, f"Document `{subject.name}` ({subject.id}).\n<evidence>\n{body}\n</evidence>"
