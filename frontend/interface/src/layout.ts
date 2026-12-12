@@ -39,7 +39,7 @@ const FLATTEN = 0.62 // the canvas is wide: squeeze the circle into an ellipse
 
 type Item = { node: GraphNode; children: Item[]; leaves: number; depth: number }
 
-export function functionTitle(fn: FunctionNode, withTypes = true): string {
+export function functionTitle(fn: Pick<FunctionNode, 'name' | 'kind' | 'parameters'>, withTypes = true): string {
   const types = fn.parameters.map((p) => p.split(' ').slice(0, -1).join(' ') || p).join(', ')
   const args = withTypes ? `(${types})` : '()'
   if (fn.name === 'top-level statements') return fn.name

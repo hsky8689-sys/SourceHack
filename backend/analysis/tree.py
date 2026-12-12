@@ -101,3 +101,22 @@ def function_json(symbol: Symbol, symbols: dict[str, Symbol]) -> dict:
         "origin": symbol.origin,
         "package": symbol.package,
     }
+
+
+def project_files(symbols: list[Symbol], entry_points: dict[str, str]) -> list[dict]:
+    """The project's files that declare functions, by path, each with its functions in line order.
+
+    For the page's file tree, where any function can become the root of the graph: most code hangs under
+    controllers and other entry points the framework calls by reflection, so Program.cs's tree misses it.
+    `entry` names the kind of entry point a function is ("controller", "main", ...), or is None.
+    `line` and `end_line` are where the function starts and ends, for showing its code.
+    """
+    by_id = {s.id: s for s in symbols}
+    files: dict[str, list[Symbol]] = {}
+    for s in symbols:
+        if s.origin == "project" and s.kind in FUNCTION_KINDS:
+            files.setdefault(s.location.file, []).append(s)
+    return [{"path": path,
+             "functions": [{**function_json(s, by_id), "end_line": s.location.end_line, "entry": entry_points.get(s.id)}
+                           for s in sorted(found, key=lambda s: (s.location.start_line, s.id))]}
+            for path, found in sorted(files.items(), key=lambda item: item[0].lower())]

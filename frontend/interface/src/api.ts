@@ -46,6 +46,16 @@ export type TreeResponse = {
   packages: { package: string; version: string; status: string; reason: string }[]
 }
 
+/** A function as the file list gives it: what the tree's nodes say, plus the kind of entry point it is, if any. */
+export type FileFunction = Omit<FunctionNode, 'state' | 'children' | 'low_level_calls'> & {
+  end_line: number // with `line`: where its code is in the file
+  entry: string | null
+}
+
+export type FileEntry = { path: string; functions: FileFunction[] }
+
+export type FilesResponse = { repo: string; commit: string; files: FileEntry[] }
+
 export type Evidence = {
   id: string
   kind: 'code' | 'library-code' | 'unknown' | 'registration' | 'chain'
@@ -122,6 +132,43 @@ export function loadTree(repoUrl: string, branch: string, root?: string, depth?:
 
 export function loadSubtree(repoUrl: string, commit: string, root: string): Promise<TreeResponse> {
   return post('/api/tree', { repo_url: repoUrl, commit, root, depth: 3 })
+}
+
+// The file list is fetched once per commit and kept: it can't change for a commit, and reopening the picker
+// should be instant. A failed request is forgotten, so the next open tries again.
+const fileLists = new Map<string, Promise<FilesResponse>>()
+
+/** The project's files that declare functions, each with its functions (POST /api/files). */
+export function loadFiles(repoUrl: string, commit: string): Promise<FilesResponse> {
+  const key = `${repoUrl}|${commit}`
+  let files = fileLists.get(key)
+  if (!files) {
+    files = post<FilesResponse>('/api/files', { repo_url: repoUrl, commit })
+    fileLists.set(key, files)
+    files.catch(() => fileLists.delete(key))
+  }
+  return files
+}
+
+// Source files, fetched once per commit and file: hovering another function of the same file is instant.
+const sources = new Map<string, Promise<string>>()
+const sourceTexts = new Map<string, string>()
+
+/** A parsed file's text at the analyzed commit (POST /api/source). */
+export function loadSource(repoUrl: string, commit: string, path: string): Promise<string> {
+  const key = `${repoUrl}|${commit}|${path}`
+  let text = sources.get(key)
+  if (!text) {
+    text = post<{ text: string }>('/api/source', { repo_url: repoUrl, commit, path }).then((r) => r.text)
+    sources.set(key, text)
+    text.then((t) => sourceTexts.set(key, t), () => sources.delete(key))
+  }
+  return text
+}
+
+/** The file's text if it has been fetched already, so a popup can show it without a loading flash. */
+export function cachedSource(repoUrl: string, commit: string, path: string): string | undefined {
+  return sourceTexts.get(`${repoUrl}|${commit}|${path}`)
 }
 
 // Docs are written one at a time: Gemini's free tier allows few requests a minute.

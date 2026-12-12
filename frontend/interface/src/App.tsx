@@ -9,6 +9,7 @@ import { cleanRepoUrl, loadSubtree, loadTree } from './api'
 import type { FunctionNode, TreeResponse } from './api'
 import CallGraph from './components/CallGraph'
 import FunctionPanel from './components/FunctionPanel'
+import RootPicker from './components/RootPicker'
 import { CHEVRON } from './components/chevrons'
 import HoverFill, { Chevron } from './components/HoverFill'
 import { functionTitle, layoutTree } from './layout'
@@ -131,6 +132,28 @@ export default function App() {
   }, [current, showTree])
   const showOverview = useCallback(() => void showTree(null), [showTree])
 
+  // The root picker's choice: the graph is rebuilt from that function, and the panel shows it. Throws on failure,
+  // so the picker can say what went wrong.
+  const changeRoot = useCallback(
+    async (functionId: string) => {
+      if (!analysis) return
+      let tree = readTree(analysis.repoUrl, analysis.commit, functionId)
+      if (!tree) {
+        tree = await loadSubtree(analysis.repoUrl, analysis.commit, functionId)
+        saveTree(analysis.repoUrl, analysis.commit, functionId, tree)
+      }
+      const root = tree.roots[0]
+      setShown({ tree, root })
+      select(root)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    },
+    [analysis, select],
+  )
+  const currentFiles = useMemo(
+    () => (!shown ? [] : shown.root ? [shown.root.file] : [...new Set(shown.tree.roots.map((r) => r.file))]),
+    [shown],
+  )
+
   const layout = useMemo(() => (shown ? layoutTree(shown.tree.roots, 'Program.cs') : null), [shown])
 
   // Arrow points down when expanded, up when collapsed; hovering flips it (CSS group-hover, as in the design)
@@ -199,6 +222,15 @@ export default function App() {
 
   return (
     <div className={`relative w-full bg-[#0B0F17] flex flex-col ${isDocsExpanded ? 'min-h-screen' : 'h-screen overflow-hidden'}`}>
+      <RootPicker
+        key={analysis.commit} // a new analysis starts with a new file list
+        repoUrl={analysis.repoUrl}
+        commit={analysis.commit}
+        currentFiles={currentFiles}
+        currentRoot={shown.root}
+        rootCount={shown.tree.roots.length}
+        onChangeRoot={changeRoot}
+      />
       {/* Graph above the white area; grows to the full height when the white area folds away */}
       <section
         className={`w-full shrink-0 overflow-hidden transition-[height,opacity] duration-700 ${EASE} animate-[graph-in_700ms_cubic-bezier(0.22,1,0.36,1)] ${

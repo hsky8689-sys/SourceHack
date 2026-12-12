@@ -11,6 +11,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     // Locally, /api goes to Django (`uv run python manage.py runserver`); on Vercel a rewrite does the same.
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    // API_PROXY points it at another port, e.g. when 8000 is taken by another server.
+    proxy: { '/api': process.env.API_PROXY ?? 'http://127.0.0.1:8000' },
   },
 })

@@ -11,11 +11,11 @@ from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages
 from analysis.csharp.unknowns import stop_rule
 from analysis.docs import LEVELS
-from analysis.tree import FUNCTION_KINDS, TreeBuilder, program_functions
+from analysis.tree import FUNCTION_KINDS, TreeBuilder, program_functions, project_files
 from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
 from api.cache import ANALYSES, MINUTE, PACKAGES
-from api.docs import QUOTA, AllModelsBusy, OverBudget, document
+from api.docs import QUOTA, AllModelsBusy, OverBudget, document, read_file_for
 from api.llm import LLMUnavailable
 from api.sources import HttpSources
 from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
@@ -269,3 +269,50 @@ def quota(request):
     Counts are our own (Google doesn't report what is left) and approximate across instances; days are Pacific.
     """
     return JsonResponse({'models': QUOTA.status()})
+
+
+@require_http_methods(["POST"])
+@csrf_exempt
+def files(request):
+    """The project's files that declare functions, each with its functions, for picking a graph's root.
+
+    Body: repo_url, branch or commit. Read from the cached analysis: no new parsing and no Gemini.
+    """
+    try:
+        body = json.loads(request.body)
+        analysis, cache = load_analysis(body)
+        return JsonResponse({'repo': analysis.repo, 'commit': analysis.commit, 'cache': cache,
+                             'files': project_files(analysis.extraction.symbols, analysis.resolution.entry_points)})
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
+    except Exception as e:
+        logging.getLogger(__name__).exception("files failed.Cause:" + str(e))
+        return JsonResponse({'message': 'Internal server error'}, status=500)
+
+
+@require_http_methods(["POST"])
+@csrf_exempt
+def source(request):
+    """The text of one of the project's source files at the analyzed commit, for showing a function's code.
+
+    Body: repo_url, branch or commit, path (a file /api/files lists). Read from raw.githubusercontent.com
+    and cached per file, like the docs' evidence. Only files the analysis parsed are served.
+    """
+    try:
+        body = json.loads(request.body)
+        path = body.get('path')
+        if not isinstance(path, str) or not path:
+            return JsonResponse({'message': 'path must be a file from /api/files'}, status=400)
+        analysis, _ = load_analysis(body)
+        symbol = next((s for s in analysis.extraction.symbols if s.origin == 'project' and s.location.file == path), None)
+        if symbol is None:
+            return JsonResponse({'message': f'{path!r} is not a source file of commit {analysis.commit}'}, status=400)
+        text = read_file_for(analysis)(symbol)
+        if text is None:
+            return JsonResponse({'message': 'GitHub did not serve this file, try again later'}, status=502)
+        return JsonResponse({'path': path, 'commit': analysis.commit, 'text': text})
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
+    except Exception as e:
+        logging.getLogger(__name__).exception("source failed.Cause:" + str(e))
+        return JsonResponse({'message': 'Internal server error'}, status=500)
