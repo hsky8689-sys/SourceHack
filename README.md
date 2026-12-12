@@ -1,8 +1,10 @@
-# sourcehack2026
+# Divebell
+
+*Never dive into a codebase alone.*
 
 **Paste a public GitHub repository. Get its function call graph, built by code, and documentation for any function at five depths of explanation, written by Gemini from evidence the code collected.**
 
-> Live app: [sourcehack2026.vercel.app](https://sourcehack2026.vercel.app) · Demo video: _add the link_ · Built for [SourceHacks 2026](https://sourcehacksv1.devpost.com)
+> Live app: [divebell.vercel.app](https://divebell.vercel.app) · Demo video: _add the link_ · Built for [SourceHacks 2026](https://sourcehacksv1.devpost.com)
 
 ---
 
@@ -10,7 +12,7 @@
 
 The first question in an unfamiliar codebase is "what calls what?". Reading it by hand means jumping between files, losing the thread at every interface, and never knowing where your own code ends and a library's begins.
 
-sourcehack2026 answers that question for a whole repository: it builds the **function call dependency graph** of a GitHub repo, then lets you open any function, see the tree of everything it calls, and read its documentation.
+Divebell answers that question for a whole repository: it builds the **function call dependency graph** of a GitHub repo, then lets you open any function, see the tree of everything it calls, and read its documentation.
 
 The graph comes from parsing, never from an LLM. Every edge in it says how sure we are:
 

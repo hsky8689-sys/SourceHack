@@ -169,8 +169,12 @@ export default function App() {
           className={`w-full max-w-sm flex flex-col gap-4 ${showError ? 'animate-shake' : ''}`}
         >
           <div className="text-center mb-2">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-950">sourcehack2026</h1>
-            <p className="mt-1 text-sm text-slate-500">Call graphs and cited, depth-adjustable docs for C# repositories.</p>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-950">Divebell</h1>
+            <p className="mt-1 text-sm font-medium text-slate-700">Never dive into a codebase alone.</p>
+            <p className="mt-2 text-sm text-slate-500">
+              Map what calls what in any GitHub repository, then read each function explained at the depth you
+              choose, from “like I’m five” to “35 years in”.
+            </p>
           </div>
           <div className="flex flex-col gap-3">
             <TextInput
