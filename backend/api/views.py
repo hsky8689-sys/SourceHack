@@ -2,16 +2,32 @@ import json
 import logging
 import zipfile
 
+from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages
+from analysis.csharp.unknowns import stop_rule
+from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
+from api.cache import ANALYSES, MINUTE, PACKAGES
 from api.sources import HttpSources
-from api.utils import fetch_github_zipball, get_zipball_content
-from sourcehack2026.models import Extraction
+from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
+from sourcehack2026.models import Analysis, Extraction
+
+NOT_FOUND = 'Could not obtain any data,make sure the repository url is good and you have access to it'
+
+
+class RepoNotFound(Exception):
+    pass
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.message, self.status = message, status
 
 
 # Create your views here.
@@ -19,54 +35,152 @@ from sourcehack2026.models import Extraction
 @csrf_exempt
 def analyze(request):
     try:
-        body = json.loads(request.body)
-        repo_url = body.get('repo_url','')
-        if len(repo_url) == 0:
-            return JsonResponse({'message': 'Repo url cannot be null'}, status=400)
-        branch = body.get('branch', '')
-        if len(branch) == 0:
-            return JsonResponse({'message': 'Branch name cannot be null'}, status=400)
-        splitted = repo_url.split('/')
-        if len(splitted)!=5:
-            return JsonResponse(
-                {'message': 'Could not obtain any data,make sure the repository url is good and you have access to it'},
-                status=404)
-        owner, repo = splitted[3:]
-        result = fetch_github_zipball(owner,repo,branch)
-        if result == {}:
-            return JsonResponse({'message':'Could not obtain any data,make sure the repository url is good and you have access to it'},status=404)
-        try:
-            repo_files = get_zipball_content(result)
-        except zipfile.BadZipFile:  # GitHub answered with an error page, e.g. a 403 rate limit
-            return JsonResponse({'message': 'GitHub did not return the repository archive, try again later'}, status=502)
-        project = extract(repo_files.files)
-        resolution = resolve(project)
-        # Framework expansion: parse the packages the unresolved calls point into, then resolve again.
-        libraries, packages = expand_packages(repo_files.files, project, resolution, HttpSources())
-        merged = Extraction.merged(project, *libraries) if libraries else project
-        if libraries:
-            resolution = resolve(merged)
-        graph = build_graph(merged.symbols, merged.call_sites, resolution.edges)
-        project_ids = {s.id for s in project.symbols}
-        project_edges = [e for e in resolution.edges if e.caller_id in project_ids]
-        return JsonResponse({
-            'repo': f'{owner}/{repo}',
-            'commit': repo_files.commit,
-            'counts': {
-                'files': len(repo_files.files),
-                'symbols': len(project.symbols),
-                'call_sites': sum(c.kind != 'ref' for c in project.call_sites),
-                'edges': {label: sum(e.resolution == label for e in project_edges)  # calls made by project code
-                          for label in ('resolved', 'heuristic', 'unresolved')},
-                'registrations': len(resolution.registrations),
-                'entry_points': len(resolution.entry_points),
-                'recursive': len(recursive(graph)),
-                'library_symbols': len(merged.symbols) - len(project.symbols),
-            },
-            'packages': [p.model_dump() for p in packages],
-            'skipped': repo_files.skipped,
-            'files_with_errors': project.files_with_errors,
-        })
+        analysis, cache = load_analysis(json.loads(request.body))
+        return JsonResponse({**summary(analysis), 'cache': cache})
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
     except Exception as e:
         logging.getLogger(__name__).exception("analyze failed.Cause:"+str(e))
         return JsonResponse({'message':'Internal server error'},status=500)
+
+
+@require_http_methods(["POST"])
+@csrf_exempt
+def unknowns(request):
+    """The next place below the client's path where the parsed code stops knowing (analysis/explore.py).
+
+    Body: repo_url, branch or commit, path (node ids, caller first), optionally selected (a node on the path).
+    Walks the cached graph only: no GitHub call when `commit` is given, never an LLM call.
+    """
+    try:
+        body = json.loads(request.body)
+        path, selected = body.get('path'), body.get('selected')
+        if not isinstance(path, list) or not path or len(path) > 500 or not all(isinstance(n, str) for n in path):
+            return JsonResponse({'message': 'path must be a list of node ids, caller first'}, status=400)
+        if selected is not None and not isinstance(selected, str):
+            return JsonResponse({'message': 'selected must be a node id'}, status=400)
+        analysis, cache = load_analysis(body)
+        graph = build_graph(analysis.extraction.symbols, analysis.extraction.call_sites, analysis.resolution.edges)
+        rule = stop_rule(analysis.extraction.usings, analysis.packages, analysis.extraction.symbols)
+        try:
+            found = walk(graph, path, rule, selected)
+        except PathError as e:
+            return JsonResponse({'message': f'{e}. Is the path from commit {analysis.commit}?'}, status=400)
+        response = {
+            'commit': analysis.commit,
+            'start': found.root,
+            'continued_after': found.continued_after,
+            'path': [node_json(graph, caller, node) for caller, node in zip([None, *found.path], found.path)],
+            'stop': None,
+            'done': found.stop is None,
+            'cache': cache,
+        }
+        if found.stop is None:
+            response['message'] = f'Nothing unknown below {found.root} except .NET and library code.'
+        else:
+            caller = found.path[-2]
+            edge = graph.edges[caller, found.stop]
+            unknown = rule(found.stop, graph.nodes[found.stop], edge)
+            reports = {p.package: p for p in analysis.packages}
+            response['stop'] = {
+                **node_json(graph, caller, found.stop),
+                'reason': edge['calls'][0]['reason'],
+                'unknown': unknown.kind,  # "resolver": we couldn't work it out; "package": code we didn't download
+                'points_into': [reports[name].model_dump(include={'package', 'version', 'status', 'reason'})
+                                for name in unknown.points_into],
+            }
+        return JsonResponse(response)
+    except ApiError as e:
+        return JsonResponse({'message': e.message}, status=e.status)
+    except Exception as e:
+        logging.getLogger(__name__).exception("unknowns failed.Cause:"+str(e))
+        return JsonResponse({'message':'Internal server error'},status=500)
+
+
+def load_analysis(body: dict) -> tuple[Analysis, str]:
+    """The analysis the body names, from the cache or computed now; raises ApiError with the HTTP answer."""
+    repo_url = body.get('repo_url','')
+    if len(repo_url) == 0:
+        raise ApiError('Repo url cannot be null', 400)
+    ref = body.get('commit') or body.get('branch', '')  # `commit` pins the analysis the client is looking at
+    if len(ref) == 0:
+        raise ApiError('Branch name cannot be null', 400)
+    splitted = repo_url.split('/')
+    if len(splitted)!=5:
+        raise ApiError(NOT_FOUND, 404)
+    owner, repo = splitted[3:]
+    try:
+        commit = resolve_commit(owner, repo, ref)  # the branch moves; the commit is the cache key
+        if commit is None:
+            raise ApiError(NOT_FOUND, 404)
+        # Cache-aside (api/cache.py): memory, then Vercel's runtime cache, else analyze and store.
+        limit = settings.MAX_PACKAGES  # part of the key: another limit gives another graph
+        return ANALYSES.get_or_compute(
+            f'{owner}/{repo}@{commit}:packages={limit}'.lower(), lambda: run_analysis(owner, repo, commit, limit),
+            # a package that failed may have hit a rate limit: retry soon instead of keeping it for a week
+            ttl=lambda a: 10 * MINUTE if any(p.status == 'failed' for p in a.packages) else None)
+    except RepoNotFound:
+        raise ApiError(NOT_FOUND, 404)
+    except (GitHubUnavailable, zipfile.BadZipFile):  # e.g. a 403 rate limit, or an error page instead of a zip
+        raise ApiError('GitHub did not return the repository archive, try again later', 502)
+
+
+def node_json(graph, caller: str | None, node: str) -> dict:
+    """One step of a path: the node, and the call that led to it from `caller`."""
+    data = graph.nodes[node]
+    item = {'id': node, 'name': data.get('name'), 'kind': data.get('kind'), 'origin': data.get('origin'),
+            'package': data.get('package'), 'file': data.get('file'), 'line': data.get('line')}
+    if data.get('kind') == 'unresolved':  # "?file:line:col": the call site is where it lives
+        item['file'], line, _ = node[1:].rsplit('#', 1)[0].rsplit(':', 2)
+        item['line'] = int(line)
+    if caller is not None:
+        edge = graph.edges[caller, node]
+        item['via'] = {'resolution': edge['resolution'], 'calls': edge['calls']}
+    return item
+
+
+def run_analysis(owner: str, repo: str, commit: str, max_packages: int) -> Analysis:
+    """Download one commit and build its call-graph data: steps 8-13 of docs/pipeline-sequence.md."""
+    result = fetch_github_zipball(owner, repo, commit)
+    if result == {}:
+        raise RepoNotFound(f'{owner}/{repo}@{commit}')
+    repo_files = get_zipball_content(result)
+    project = extract(repo_files.files)
+    resolution = resolve(project)
+    # Framework expansion: parse the packages the unresolved calls point into, then resolve again.
+    libraries, packages = expand_packages(repo_files.files, project, resolution, HttpSources(), PACKAGES,
+                                          max_packages)
+    merged = Extraction.merged(project, *libraries) if libraries else project
+    if libraries:
+        resolution = resolve(merged)
+    return Analysis(repo=f'{owner}/{repo}', commit=commit, files=len(repo_files.files), skipped=repo_files.skipped,
+                    files_with_errors=project.files_with_errors, extraction=merged, resolution=resolution,
+                    packages=packages)
+
+
+def summary(analysis: Analysis) -> dict:
+    symbols, call_sites = analysis.extraction.symbols, analysis.extraction.call_sites
+    resolution = analysis.resolution
+    project_ids = {s.id for s in symbols if s.origin == 'project'}
+    project_edges = [e for e in resolution.edges if e.caller_id in project_ids]
+    callers = {c.id: c.caller_id for c in call_sites}
+    graph = build_graph(symbols, call_sites, resolution.edges)
+    return {
+        'repo': analysis.repo,
+        'commit': analysis.commit,
+        'counts': {
+            'files': analysis.files,
+            'symbols': len(project_ids),
+            'call_sites': sum(c.kind != 'ref' and c.caller_id in project_ids for c in call_sites),
+            'edges': {label: sum(e.resolution == label for e in project_edges)  # calls made by project code
+                      for label in ('resolved', 'heuristic', 'unresolved')},
+            # library code has its own registrations and entry points (YARP's middleware): not counted
+            'registrations': sum(callers.get(r.call_site_id) in project_ids for r in resolution.registrations),
+            'entry_points': sum(e in project_ids for e in resolution.entry_points),
+            'recursive': len(recursive(graph) & project_ids),
+            'library_symbols': len(symbols) - len(project_ids),
+        },
+        'packages': [p.model_dump() for p in analysis.packages],
+        'skipped': analysis.skipped,
+        'files_with_errors': analysis.files_with_errors,
+    }

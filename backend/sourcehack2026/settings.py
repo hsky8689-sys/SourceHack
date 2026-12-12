@@ -10,8 +10,10 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -19,6 +21,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Local secrets (GEMINI_API_KEY, GITHUB_TOKEN). Variables already set win, so Vercel's settings take precedence.
 load_dotenv(BASE_DIR / ".env")
+
+# Framework expansion: how many NuGet packages one analysis may download and parse. 0 turns expansion off.
+_max_packages = os.environ.get("MAX_PACKAGES", "5")
+if not _max_packages.strip().isdigit():
+    raise ImproperlyConfigured(f"MAX_PACKAGES must be a whole number of packages, 0 or more, not {_max_packages!r}")
+MAX_PACKAGES = int(_max_packages)
 
 
 # Quick-start development settings - unsuitable for production

@@ -7,10 +7,12 @@ the library's symbols join the symbol table, and resolving again finds them.
 Stopping rules (decided 2026-12-12, see CLAUDE.md):
 - direct dependencies only, one level: a library's own dependencies stay unresolved;
 - never the runtime or framework (System.*, Microsoft.*) or test tooling: that is where the noise is;
-- only packages an unresolved call points into, at most MAX_PACKAGES, each at most MAX_PACKAGE_BYTES;
-- a version is immutable, so an expanded package is cached for the life of the process.
+- only packages an unresolved call points into, at most `max_packages` (MAX_PACKAGES in .env, default 5),
+  each at most MAX_PACKAGE_BYTES;
+- a version is immutable, so an expanded package can be cached for as long as the code that parsed it.
 
-The network sits behind `Sources`, which the caller passes in (api/sources.py, or a fake in tests).
+The network sits behind `Sources` and the cache behind `PackageCache`; the caller passes both in
+(api/sources.py and api/cache.py, or fakes in tests).
 """
 from __future__ import annotations
 
@@ -21,9 +23,9 @@ from datetime import datetime, timezone
 from typing import Iterator, Protocol
 
 from analysis.csharp.extract import extract
-from sourcehack2026.models import Extraction, PackageExpansion, Resolution
+from sourcehack2026.models import ExpandedPackage, Extraction, PackageExpansion, Resolution
 
-MAX_PACKAGES = 5
+MAX_PACKAGES = 5  # the default; the API passes settings.MAX_PACKAGES
 MAX_PACKAGE_BYTES = 5_000_000
 
 _NEVER_EXPAND = re.compile(
@@ -57,24 +59,28 @@ class PackageRef:
     project: str   # the .csproj that references it
 
 
-_CACHE: dict[str, tuple[Extraction, PackageExpansion]] = {}  # "uaparser@3.1.47" -> parsed library
+class PackageCache(Protocol):
+    """Where expanded packages are kept between analyses (api/cache.py); keys look like "uaparser@3.1.47"."""
+    def get(self, key: str) -> ExpandedPackage | None: ...
+    def set(self, key: str, value: ExpandedPackage) -> None: ...
 
 
 def expand_packages(
     files: dict[str, bytes], extraction: Extraction, resolution: Resolution, sources: Sources,
+    cache: PackageCache | None = None, max_packages: int = MAX_PACKAGES,
 ) -> tuple[list[Extraction], list[PackageExpansion]]:
     """The parsed libraries to merge with the project, and what happened to every package."""
-    chosen, report = pick_packages(list_packages(files), extraction, resolution)
+    chosen, report = pick_packages(list_packages(files), extraction, resolution, max_packages)
     libraries: list[Extraction] = []
     for package in chosen:
         key = f"{package.name.lower()}@{package.version.lower()}"
-        cached = _CACHE.get(key)
+        cached = cache.get(key) if cache is not None else None
         if cached is None:
             library, expansion = _expand(package, sources)
-            if library is not None:  # failures aren't cached: a rate limit passes
-                _CACHE[key] = (library, expansion)
+            if library is not None and cache is not None:  # failures aren't cached: a rate limit passes
+                cache.set(key, ExpandedPackage(extraction=library, report=expansion))
         else:
-            library, expansion = cached
+            library, expansion = cached.extraction, cached.report
         report.append(expansion)
         if library is not None:
             libraries.append(library)
@@ -109,7 +115,7 @@ def list_packages(files: dict[str, bytes]) -> list[PackageRef]:
 
 
 def pick_packages(
-    packages: list[PackageRef], extraction: Extraction, resolution: Resolution,
+    packages: list[PackageRef], extraction: Extraction, resolution: Resolution, max_packages: int = MAX_PACKAGES,
 ) -> tuple[list[PackageRef], list[PackageExpansion]]:
     """The packages worth downloading, and a `skipped` report for the others."""
     sites = {c.id: c for c in extraction.call_sites}
@@ -118,12 +124,9 @@ def pick_packages(
         site = sites.get(edge.call_site_id)
         if edge.resolution != "unresolved" or site is None:
             continue
-        # The namespaces in scope at the call, and the call itself: DotNetEnv.Env.Load() needs no using.
-        names = [_namespace(u) for u in extraction.usings.get(site.location.file, [])] + [site.callee_text.lower()]
-        for package in packages:
-            key = package.name.lower()
-            if any(n == key or n.startswith(key + ".") or key.startswith(n + ".") for n in names if n):
-                hits[key] += 1
+        for name in matching_packages(extraction.usings.get(site.location.file, []), site.callee_text,
+                                      [p.name for p in packages]):
+            hits[name.lower()] += 1
 
     chosen: list[PackageRef] = []
     skipped: list[PackageExpansion] = []
@@ -134,13 +137,27 @@ def pick_packages(
             reason = "no unresolved call points into it"
         elif not _EXACT_VERSION.match(package.version):
             reason = f"version {package.version or '(none)'!r} is not an exact version"
-        elif len(chosen) >= MAX_PACKAGES:
-            reason = f"over the limit of {MAX_PACKAGES} packages"
+        elif len(chosen) >= max_packages:
+            reason = f"over the limit of {max_packages} package{'s' * (max_packages != 1)}"
         else:
             chosen.append(package)
             continue
         skipped.append(PackageExpansion(package=package.name, version=package.version, status="skipped", reason=reason))
     return chosen, skipped
+
+
+def matching_packages(usings: list[str], callee_text: str, package_names: list[str]) -> list[str]:
+    """Packages an unresolved call may point into: by the namespaces in scope at the call, or by the call
+    itself (DotNetEnv.Env.Load() needs no using). Only "may": a file's usings cover all its calls."""
+    names = [_namespace(u) for u in usings] + [callee_text.lower()]
+    return [package for package in package_names
+            if any(n == (key := package.lower()) or n.startswith(key + ".") or key.startswith(n + ".")
+                   for n in names if n)]
+
+
+def never_expanded(package: str) -> bool:
+    """The runtime, the framework and test tooling."""
+    return bool(_NEVER_EXPAND.search(package))
 
 
 # ---- where the source is -------------------------------------------------------------------

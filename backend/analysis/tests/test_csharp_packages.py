@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from analysis.csharp import extract, packages, resolve
+from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages, find_source, list_packages
 from sourcehack2026.models import Extraction
 
@@ -100,14 +100,20 @@ class FakeSources:
         return SimpleNamespace(files=self._files, skipped=self._skipped)
 
 
+class DictCache(dict):
+    """A PackageCache that never forgets; the real one is api/cache.py."""
+    def set(self, key, value):
+        self[key] = value
+
+
 class ExpandTest(unittest.TestCase):
     def setUp(self):
-        packages._CACHE.clear()
+        self.cache = DictCache()
         self.project = extract(PROJECT)
         self.resolution = resolve(self.project)
 
     def expand(self, sources):
-        return expand_packages(PROJECT, self.project, self.resolution, sources)
+        return expand_packages(PROJECT, self.project, self.resolution, sources, self.cache)
 
     def test_list_packages(self):
         self.assertEqual([(p.name, p.version, p.project) for p in list_packages(PROJECT)], [
@@ -135,6 +141,19 @@ class ExpandTest(unittest.TestCase):
         uaparser = report[0]
         self.assertEqual((uaparser.repository, uaparser.commit, uaparser.commit_source),
                          ("ua-parser/uap-csharp", "809de48566c8", "release-date"))
+
+    def test_the_limit_is_a_parameter(self):
+        def statuses(limit):
+            sources = FakeSources()
+            _, report = expand_packages(PROJECT, self.project, self.resolution, sources, max_packages=limit)
+            return [(e.status, e.reason) for e in report if e.package in ("UAParser", "StackExchange.Redis", "DotNetEnv")], sources
+
+        off, sources = statuses(0)
+        self.assertEqual(off, [("skipped", "over the limit of 0 packages")] * 3)
+        self.assertEqual(sources.calls, [])  # nothing downloaded
+        one, _ = statuses(1)
+        self.assertEqual(len([s for s in one if s[0] != "skipped"]), 1)
+        self.assertEqual(one.count(("skipped", "over the limit of 1 package")), 2)
 
     def test_project_calls_follow_into_the_library(self):
         libraries, _ = self.expand(FakeSources())
@@ -178,6 +197,7 @@ class ExpandTest(unittest.TestCase):
         self.assertNotIn("nuspec UAParser", second.calls)  # a version never changes
         self.assertIn("nuspec StackExchange.Redis", second.calls)  # failures are retried
         self.assertEqual(report[0].status, "expanded")
+        self.assertEqual(list(self.cache), ["uaparser@3.1.47"])
 
     def test_too_large_library(self):
         _, report = self.expand(FakeSources(skipped={"over the total size limit": 3}))

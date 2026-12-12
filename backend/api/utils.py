@@ -4,6 +4,7 @@ import re
 import zipfile
 from collections import Counter
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import requests
 
@@ -33,6 +34,44 @@ def github_headers() -> dict[str, str]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers
+
+
+class GitHubUnavailable(Exception):
+    """GitHub answered with neither the data nor a 404: a rate limit or an outage."""
+
+
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def resolve_commit(owner: str, repo: str, ref: str) -> str | None:
+    """The commit SHA that `ref` (a branch, tag or SHA) points to now; None when the repo or the ref doesn't exist.
+
+    A cheap API call made before the download, so a cached analysis of that commit can skip the download.
+    It uses the git refs API: GitHub throttles /commits/{ref} for unauthenticated callers (429, seen 2026-12-12).
+    """
+    if _SHA.match(ref.lower()):
+        return ref.lower()
+    for kind in ("heads", "tags"):
+        target = _git_api(owner, repo, f"ref/{kind}/{quote(ref, safe='/')}")
+        if target is None:
+            continue
+        if target["type"] == "tag":  # an annotated tag points to a tag object, which points to the commit
+            target = _git_api(owner, repo, f"tags/{target['sha']}") or {}
+        if _SHA.match(target.get("sha", "")):
+            return target["sha"]
+    return None
+
+
+def _git_api(owner: str, repo: str, path: str) -> dict | None:
+    """The `object` of a git ref or tag: {"type": "commit", "sha": "..."}; None on a 404."""
+    response = requests.get(f"https://api.github.com/repos/{owner}/{repo}/git/{path}",
+                            headers=github_headers(), timeout=30)
+    if response.status_code == 404:
+        return None
+    body = response.json() if response.status_code == 200 else None
+    if not isinstance(body, dict) or not isinstance(body.get("object"), dict):  # a rate limit or an outage
+        raise GitHubUnavailable(f"GitHub answered {response.status_code} for {owner}/{repo} git/{path}")
+    return body["object"]
 
 
 def fetch_github_zipball(owner,repo,branch):

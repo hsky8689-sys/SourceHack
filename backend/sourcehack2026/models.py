@@ -83,6 +83,22 @@ class Resolution(BaseModel):   # what a language adapter's resolve step returns
     registrations: list[Registration]
     entry_points: dict[str, str]  # Symbol id -> "main", "controller", "minimal-api", "middleware", "hosted-service"
 
+class ExpandedPackage(BaseModel):  # a parsed library, cached by package@version
+    extraction: Extraction
+    report: PackageExpansion
+
+
+class Analysis(BaseModel):     # everything POST /api/analysis computes for one commit, cached by commit SHA
+    repo: str                  # "owner/repo"
+    commit: str
+    files: int                 # files kept from the archive
+    skipped: dict[str, int]    # reason -> files dropped
+    files_with_errors: list[str]  # project files tree-sitter couldn't fully parse
+    extraction: Extraction     # project and library symbols together; Symbol.origin tells them apart
+    resolution: Resolution
+    packages: list[PackageExpansion]
+
+
 class Evidence(BaseModel):     # a numbered snippet the LLM may cite
     id: str                    # "E3"
     location: Location
