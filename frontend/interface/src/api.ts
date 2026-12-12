@@ -91,9 +91,11 @@ export type Doc = {
 
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  code?: string // machine-readable reason, e.g. "generate_response_required"
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -109,7 +111,7 @@ async function post<T>(path: string, body: object): Promise<T> {
     throw new ApiError('The server could not be reached.', 0)
   }
   const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new ApiError(data.message ?? `The server answered ${response.status}.`, response.status)
+  if (!response.ok) throw new ApiError(data.message ?? `The server answered ${response.status}.`, response.status, data.code)
   return data as T
 }
 
@@ -175,13 +177,21 @@ export function cachedSource(repoUrl: string, commit: string, path: string): str
 let queue: Promise<unknown> = Promise.resolve()
 const docs = new Map<string, Promise<Doc>>()
 
-/** The doc for one function and level. fresh: ask for a new one even if one is cached ("Generate new explanation"). */
-export function loadDoc(repoUrl: string, commit: string, functionId: string, level: number, fresh = false): Promise<Doc> {
+/** The doc for one function and level. fresh: ask for a new one even if one is cached ("Generate new explanation").
+ * generate: the user pressed a generate button. Temporary: with DEBUG on, the backend calls Gemini only when the
+ * body has generate_response: true, and otherwise serves cached docs only. Remove once the language adapters are tested. */
+export function loadDoc(
+  repoUrl: string, commit: string, functionId: string, level: number, fresh = false, generate = false,
+): Promise<Doc> {
   const key = `${repoUrl}|${commit}|${functionId}|${level}`
   const previous = docs.get(key)
   if (previous && !fresh) return previous
   const request = () =>
-    post<Doc>('/api/docs', { repo_url: repoUrl, commit, function_id: functionId, level, ...(fresh ? { fresh } : {}) })
+    post<Doc>('/api/docs', {
+      repo_url: repoUrl, commit, function_id: functionId, level,
+      ...(fresh ? { fresh } : {}),
+      ...(generate ? { generate_response: true } : {}),
+    })
   const doc = queue.then(request, request)
   queue = doc.catch(() => undefined)
   docs.set(key, doc)

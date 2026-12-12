@@ -15,7 +15,7 @@ from analysis.tree import FUNCTION_KINDS, TreeBuilder, program_functions, projec
 from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
 from api.cache import ANALYSES, MINUTE, PACKAGES
-from api.docs import QUOTA, AllModelsBusy, OverBudget, document, read_file_for
+from api.docs import QUOTA, AllModelsBusy, GenerationNotRequested, OverBudget, document, read_file_for
 from api.llm import LLMUnavailable
 from api.sources import HttpSources
 from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
@@ -108,12 +108,19 @@ def docs(request):
 
     Body: repo_url, branch or commit, function_id, level, optional fresh (true: write a new doc even if one is
     cached). Cached docs are free; new ones spend today's per-repository and total budgets (api/budget.py).
+
+    Temporary, while the language adapters are tested: with DEBUG on, a new doc is written only when the body
+    has "generate_response": true (the frontend sends it from the generate button). Otherwise only cached docs
+    are served, and a missing one answers 403 with code "generate_response_required". Remove after testing.
     """
     try:
         body = json.loads(request.body)
         function_id, level, fresh = body.get('function_id'), body.get('level', 3), body.get('fresh', False)
+        generate = body.get('generate_response', False)
         if type(fresh) is not bool:
             return JsonResponse({'message': 'fresh must be true or false'}, status=400)
+        if type(generate) is not bool:
+            return JsonResponse({'message': 'generate_response must be true or false'}, status=400)
         if not isinstance(function_id, str) or not function_id:
             return JsonResponse({'message': 'function_id must be a node id from the analysis'}, status=400)
         if type(level) is not int or level not in LEVELS:
@@ -123,7 +130,12 @@ def docs(request):
         if symbol is None or symbol.kind not in FUNCTION_KINDS:
             return JsonResponse({'message': f'{function_id!r} is not a function in commit {analysis.commit}'}, status=400)
         try:
-            doc, cache, budget = document(analysis, function_id, level, fresh=fresh)
+            doc, cache, budget = document(analysis, function_id, level, fresh=fresh,
+                                          may_generate=generate or not settings.DEBUG)
+        except GenerationNotRequested:
+            return JsonResponse({'message': 'No explanation is written for this level yet. In debug mode, Gemini '
+                                            'is asked only when you press Generate explanation.',
+                                 'code': 'generate_response_required'}, status=403)
         except OverBudget as e:
             limit = 'this repository' if e.info['limit'] == 'repository' else 'the whole app'
             return JsonResponse({'message': f"Today's budget of new docs for {limit} is used up; docs already "

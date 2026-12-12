@@ -44,11 +44,16 @@ class AllModelsBusy(Exception):
         self.info = info
 
 
+class GenerationNotRequested(Exception):
+    """The doc isn't cached and the request didn't ask for a new one (debug mode). Nothing was spent."""
+
+
 def document(analysis: Analysis, function_id: str, level_number: int,
-             fresh: bool = False) -> tuple[FunctionDoc, str, dict | None]:
+             fresh: bool = False, may_generate: bool = True) -> tuple[FunctionDoc, str, dict | None]:
     """(the doc, where it came from: memory, vercel or computed, what is left of today's budget if computed).
 
     fresh: write a new doc even if one is cached ("Generate new explanation"), and replace the cached one.
+    may_generate: False serves cached docs only and raises GenerationNotRequested instead of calling the LLM.
     """
     symbols = {s.id: s for s in analysis.extraction.symbols}
     subject, level = symbols[function_id], LEVELS[level_number]
@@ -61,6 +66,8 @@ def document(analysis: Analysis, function_id: str, level_number: int,
         cached, source = DOCS.lookup(key)
         if cached is not None:
             return cached, source, None
+    if not may_generate:  # before the budget: a refused request costs the repository nothing
+        raise GenerationNotRequested()
     allowed, budget = BUDGET.spend(analysis.repo, settings.DOCS_PER_REPO_PER_DAY, settings.DOCS_PER_DAY)
     if not allowed:
         raise OverBudget(budget)
