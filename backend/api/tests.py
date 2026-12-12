@@ -43,22 +43,37 @@ REPO = {
 class ZipballContentTest(SimpleTestCase):
     def test_keeps_sources_and_project_files_with_the_top_folder_stripped(self):
         repo = get_zipball_content(make_zipball(REPO))
-        self.assertEqual(sorted(repo.files), [
-            "Directory.Packages.props",
-            "src/Demo/Demo.csproj",
-            "src/Demo/Migrations/README.cs",
-            "src/Demo/Services/S.cs",
-        ])
+        self.assertEqual(repo.languages, {  # every kept file, with its language
+            "Directory.Packages.props": "csharp",
+            "src/Demo/Demo.csproj": "csharp",
+            "src/Demo/Migrations/README.cs": "csharp",
+            "src/Demo/Services/S.cs": "csharp",
+            "src/Demo/wwwroot/site.js": "javascript",  # detected for the generic tier, not analyzed yet
+        })
+        self.assertEqual(sorted(repo.files), sorted(repo.languages))
         self.assertEqual(repo.files["src/Demo/Services/S.cs"], SERVICE)
 
     def test_counts_skipped_files_by_reason(self):
         repo = get_zipball_content(make_zipball(REPO))
         self.assertEqual(repo.skipped, {
-            "not a C# or project file": 2,
-            "build output or tooling": 2,
-            "generated code": 3,
+            "markdown (no call graph)": 1,
+            "csharp build output": 2,
+            "csharp generated code": 3,
             "too large": 1,
         })
+
+    def test_census_counts_source_bytes_per_language(self):
+        repo = get_zipball_content(make_zipball(REPO))
+        # project files (.csproj, .props) are kept but aren't source
+        self.assertEqual(repo.census, {"csharp": len(SERVICE) + len(REPO["src/Demo/Migrations/README.cs"]),
+                                       "javascript": len(REPO["src/Demo/wwwroot/site.js"])})
+
+    def test_keeps_only_the_requested_languages(self):
+        # A NuGet library is downloaded for its C#: its JS mustn't count against the size limit.
+        repo = get_zipball_content(make_zipball(REPO), languages={"csharp"})
+        self.assertNotIn("src/Demo/wwwroot/site.js", repo.files)
+        self.assertEqual(repo.skipped["javascript (not requested)"], 1)
+        self.assertEqual(set(repo.census), {"csharp"})
 
     def test_commit_from_the_comment_or_the_top_folder(self):
         self.assertEqual(get_zipball_content(make_zipball(REPO)).commit, SHA)
@@ -101,12 +116,13 @@ class AnalyzeViewTest(SimpleTestCase):
         # S.cs: class S, method M; README.cs has no declarations.
         # Calls: new HttpClient(), c.Dispose(). HttpClient is .NET's own, so both are unresolved.
         self.assertEqual(data["counts"], {
-            "files": 4, "symbols": 2, "call_sites": 2,
+            "files": 5, "symbols": 2, "call_sites": 2,  # files: site.js is kept too, but only C# is parsed
             "edges": {"resolved": 0, "heuristic": 0, "unresolved": 2},
             "registrations": 0, "entry_points": 0, "recursive": 0, "library_symbols": 0,
         })
         self.assertEqual(data["packages"], [])  # Demo.csproj references no packages: no network calls
-        self.assertEqual(data["skipped"]["generated code"], 3)
+        self.assertEqual(data["skipped"]["csharp generated code"], 3)
+        self.assertEqual(set(data["languages"]), {"csharp", "javascript"})
         self.assertEqual(data["files_with_errors"], [])
 
     def test_github_error_page_is_a_502(self):

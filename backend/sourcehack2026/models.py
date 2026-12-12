@@ -93,6 +93,7 @@ class Analysis(BaseModel):     # everything POST /api/analysis computes for one 
     commit: str
     files: int                 # files kept from the archive
     skipped: dict[str, int]    # reason -> files dropped
+    languages: dict[str, int] = {}  # language -> bytes of source kept: {"csharp": 81234, "python": 4096}
     files_with_errors: list[str]  # project files tree-sitter couldn't fully parse
     extraction: Extraction     # project and library symbols together; Symbol.origin tells them apart
     resolution: Resolution

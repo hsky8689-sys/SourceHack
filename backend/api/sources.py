@@ -37,7 +37,8 @@ class HttpSources:
         if content == {}:
             return None
         try:
-            return get_zipball_content(content, max_total_bytes)
+            # A NuGet library: only its C# counts, so its JS or docs can't fill the size budget.
+            return get_zipball_content(content, max_total_bytes, languages={"csharp"})
         except zipfile.BadZipFile:  # an error page: rate limit, or a ref that doesn't exist
             return None
 

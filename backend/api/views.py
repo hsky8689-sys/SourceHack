@@ -221,17 +221,19 @@ def run_analysis(owner: str, repo: str, commit: str, max_packages: int) -> Analy
     if result == {}:
         raise RepoNotFound(f'{owner}/{repo}@{commit}')
     repo_files = get_zipball_content(result)
-    project = extract(repo_files.files)
+    # Only the C# adapter exists so far: it gets the C# sources and project files. Other languages are
+    # detected and counted (repo_files.census) but not analyzed yet.
+    csharp = {path: data for path, data in repo_files.files.items() if repo_files.languages.get(path) == 'csharp'}
+    project = extract(csharp)
     resolution = resolve(project)
     # Framework expansion: parse the packages the unresolved calls point into, then resolve again.
-    libraries, packages = expand_packages(repo_files.files, project, resolution, HttpSources(), PACKAGES,
-                                          max_packages)
+    libraries, packages = expand_packages(csharp, project, resolution, HttpSources(), PACKAGES, max_packages)
     merged = Extraction.merged(project, *libraries) if libraries else project
     if libraries:
         resolution = resolve(merged)
     return Analysis(repo=f'{owner}/{repo}', commit=commit, files=len(repo_files.files), skipped=repo_files.skipped,
-                    files_with_errors=project.files_with_errors, extraction=merged, resolution=resolution,
-                    packages=packages)
+                    languages=repo_files.census, files_with_errors=project.files_with_errors, extraction=merged,
+                    resolution=resolution, packages=packages)
 
 
 def summary(analysis: Analysis) -> dict:
@@ -257,6 +259,7 @@ def summary(analysis: Analysis) -> dict:
             'library_symbols': len(symbols) - len(project_ids),
         },
         'packages': [p.model_dump() for p in analysis.packages],
+        'languages': analysis.languages,  # bytes of source per language; only C# is analyzed so far
         'skipped': analysis.skipped,
         'files_with_errors': analysis.files_with_errors,
     }
