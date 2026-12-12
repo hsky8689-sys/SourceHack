@@ -5,22 +5,40 @@ or at the commit framework expansion used (a library), and cached; the analysis 
 """
 from __future__ import annotations
 
+import logging
+import time
+from datetime import datetime
+
 from django.conf import settings
 from pydantic import ValidationError
 
 from analysis.csharp.unknowns import stop_rule
 from analysis.docs import LEVELS, ReadFile, build_pack, check, draft_schema, pack_hash, prompt
 from analysis.graph import build_graph
+from analysis.routing import Tier, estimate_tokens, tier_for
 from api.budget import Budget
 from api.cache import DOCS, SOURCES, VERCEL
-from api.llm import LLMUnavailable, generate_json
+from api.llm import LLMUnavailable, RateLimited, generate_json
+from api.quota import PACIFIC, QuotaTracker, next_pacific_midnight
+from api.routing import TIMEOUT, chain, thinking
 from api.sources import file_text
 from sourcehack2026.models import Analysis, DocDraft, FunctionDoc, SourceFile, Symbol
 
+log = logging.getLogger(__name__)
+
 BUDGET = Budget(VERCEL)
+QUOTA = QuotaTracker(VERCEL)
 
 
 class OverBudget(Exception):
+    def __init__(self, info: dict):
+        super().__init__(info)
+        self.info = info
+
+
+class AllModelsBusy(Exception):
+    """No model in the tier's chain had room, or every one answered 429. Nothing was spent."""
+
     def __init__(self, info: dict):
         super().__init__(info)
         self.info = info
@@ -38,8 +56,7 @@ def document(analysis: Analysis, function_id: str, level_number: int,
     rule = stop_rule(analysis.extraction.usings, analysis.packages, analysis.extraction.symbols)
     pack = build_pack(graph, symbols, function_id, level, read_file_for(analysis), describe_unknown_for(analysis, rule),
                       analysis.resolution.registrations, analysis.resolution.entry_points)
-    model = "fake" if settings.LLM_FAKE else settings.GEMINI_MODEL
-    key = pack_hash(level, pack, model)
+    key = pack_hash(level, pack, fake=settings.LLM_FAKE)
     if not fresh:
         cached, source = DOCS.lookup(key)
         if cached is not None:
@@ -48,8 +65,14 @@ def document(analysis: Analysis, function_id: str, level_number: int,
     if not allowed:
         raise OverBudget(budget)
     system, user = prompt(subject, level, pack)
-    # a regenerated doc is asked for with more variety: the same temperature gives nearly the same words
-    reply = generate_json(system, user, draft_schema(pack), temperature=0.8 if fresh else 0.2)
+    tokens = estimate_tokens(system, user)
+    try:
+        # a regenerated doc is asked for with more variety: the same temperature gives nearly the same words
+        reply, model = ask(system, user, draft_schema(pack), tier_for(tokens, level.number), tokens,
+                           temperature=0.8 if fresh else 0.2)
+    except AllModelsBusy:
+        BUDGET.refund(analysis.repo)  # no model answered, so this doc cost the repository nothing
+        raise
     try:
         draft = DocDraft.model_validate_json(reply)
     except ValidationError as e:
@@ -58,6 +81,32 @@ def document(analysis: Analysis, function_id: str, level_number: int,
     if doc.claims:  # a doc with nothing verified isn't kept: the next request tries again
         DOCS.set(key, doc)
     return doc, "computed", budget
+
+
+def ask(system: str, user: str, schema: dict, tier: Tier, tokens: int, temperature: float) -> tuple[str, str]:
+    """(the reply, the model that wrote it): the first model in the tier's chain with room that doesn't answer 429.
+
+    Only a 429 moves on. A timeout or any other error fails the doc: that request has probably used quota.
+    """
+    if settings.LLM_FAKE:
+        return generate_json(system, user, schema, model="fake", thinking_level=None, temperature=temperature), "fake"
+    for spec in chain(tier):
+        if not QUOTA.has_room(spec, tokens):
+            continue
+        QUOTA.count(spec, tokens)
+        try:
+            reply = generate_json(system, user, schema, model=spec.id, thinking_level=thinking(tier, spec.id),
+                                  temperature=temperature, timeout=TIMEOUT[tier])
+            return reply, spec.id
+        except RateLimited as e:
+            now = time.time()
+            # Google's own wait when it gives one, else the daily reset or a minute
+            until = now + e.retry_after if e.retry_after else next_pacific_midnight(now) if e.per_day else now + 60
+            QUOTA.block(spec.id, until, now)
+            log.warning("%s; blocked until %s, trying the next model", e, datetime.fromtimestamp(until, PACIFIC))
+    blocked = [t for t in (QUOTA.blocked_until(spec.id) for spec in chain(tier)) if t]
+    soonest = min(blocked) if blocked else next_pacific_midnight(time.time())  # counted out: the next day
+    raise AllModelsBusy({"tier": tier.value, "retry_at": datetime.fromtimestamp(soonest, PACIFIC).isoformat()})
 
 
 def read_file_for(analysis: Analysis) -> ReadFile:

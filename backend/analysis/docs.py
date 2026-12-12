@@ -115,8 +115,10 @@ def build_pack(graph: nx.DiGraph, symbols: dict[str, Symbol], function_id: str, 
     return pack
 
 
-def pack_hash(level: Level, pack: list[Evidence], model: str) -> str:
-    digest = hashlib.sha256(f"v{PROMPT_VERSION}|{model}|level {level.number}".encode())
+def pack_hash(level: Level, pack: list[Evidence], fake: bool = False) -> str:
+    """The doc cache key. The model isn't part of it: routing picks one per request, and a doc is reused
+    whichever model wrote it (FunctionDoc.model says which). Fake-LLM docs never mix with real ones."""
+    digest = hashlib.sha256(f"v{PROMPT_VERSION}|{'fake' if fake else 'gemini'}|level {level.number}".encode())
     for e in pack:
         digest.update(f"\n{e.kind}|{e.location.file}|{e.location.start_line}|{e.text}".encode())
     return digest.hexdigest()

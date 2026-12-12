@@ -36,7 +36,9 @@ MAX_PACKAGES = _whole_number("MAX_PACKAGES", 5)
 # There is no login, so limits are per project, never per IP: keep DOCS_PER_DAY under the model's free daily quota.
 DOCS_PER_REPO_PER_DAY = _whole_number("DOCS_PER_REPO_PER_DAY", 25)
 DOCS_PER_DAY = _whole_number("DOCS_PER_DAY", 100)
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# The model is picked per doc by api/routing.py. GEMINI_FORCE_MODEL replaces that with one model, for trying it out.
+# (GEMINI_MODEL, the old single-model setting, is no longer read.)
+GEMINI_FORCE_MODEL = os.environ.get("GEMINI_FORCE_MODEL", "").strip()
 LLM_FAKE = os.environ.get("LLM_FAKE", "") == "1"  # answer without calling Gemini
 
 

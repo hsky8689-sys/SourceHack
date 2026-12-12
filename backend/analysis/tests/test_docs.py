@@ -94,12 +94,12 @@ class ChainTest(unittest.TestCase):
 class SelfAdjustingTest(unittest.TestCase):
     def test_the_key_changes_only_when_the_evidence_does(self):
         pack, _ = make()
-        before = pack_hash(LEVELS[3], pack(3), "m")
+        before = pack_hash(LEVELS[3], pack(3))
         unrelated = dict(APP, **{"App/Other.cs": b"namespace App; public class Other { void X() { } }"})
-        self.assertEqual(pack_hash(LEVELS[3], make(unrelated)[0](3), "m"), before)  # a new commit, same doc
+        self.assertEqual(pack_hash(LEVELS[3], make(unrelated)[0](3)), before)  # a new commit, same doc
         changed = dict(APP, **{"App/Info.cs": APP["App/Info.cs"].replace(b"ua.Trim()", b"ua.Trim().ToLower()")})
-        self.assertNotEqual(pack_hash(LEVELS[3], make(changed)[0](3), "m"), before)  # a callee changed
-        self.assertNotEqual(pack_hash(LEVELS[4], pack(4), "m"), pack_hash(LEVELS[4], pack(4), "other-model"))
+        self.assertNotEqual(pack_hash(LEVELS[3], make(changed)[0](3)), before)  # a callee changed
+        self.assertNotEqual(pack_hash(LEVELS[4], pack(4)), pack_hash(LEVELS[4], pack(4), fake=True))  # fake never mixes
 
 
 class ClaimsTest(unittest.TestCase):

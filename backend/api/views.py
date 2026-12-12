@@ -15,7 +15,7 @@ from analysis.tree import FUNCTION_KINDS, TreeBuilder, program_functions
 from analysis.explore import PathError, walk
 from analysis.graph import build_graph, recursive
 from api.cache import ANALYSES, MINUTE, PACKAGES
-from api.docs import OverBudget, document
+from api.docs import QUOTA, AllModelsBusy, OverBudget, document
 from api.llm import LLMUnavailable
 from api.sources import HttpSources
 from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
@@ -128,6 +128,10 @@ def docs(request):
             limit = 'this repository' if e.info['limit'] == 'repository' else 'the whole app'
             return JsonResponse({'message': f"Today's budget of new docs for {limit} is used up; docs already "
                                             f"written still load. It resets at {e.info['resets']}.", **e.info}, status=429)
+        except AllModelsBusy as e:
+            return JsonResponse({'message': "Every model that can write this doc is out of free quota for now; "
+                                            f"docs already written still load. Try again after {e.info['retry_at']}.",
+                                 **e.info}, status=429)
         except LLMUnavailable as e:
             logging.getLogger(__name__).warning("docs: Gemini failed: %s", e)
             return JsonResponse({'message': 'Gemini did not answer, try again later'}, status=502)
@@ -256,3 +260,12 @@ def summary(analysis: Analysis) -> dict:
         'skipped': analysis.skipped,
         'files_with_errors': analysis.files_with_errors,
     }
+
+
+@require_http_methods(["GET"])
+def quota(request):
+    """Each Gemini model's limits, our count of today's requests, and whether it can be used right now.
+
+    Counts are our own (Google doesn't report what is left) and approximate across instances; days are Pacific.
+    """
+    return JsonResponse({'models': QUOTA.status()})

@@ -25,8 +25,7 @@ class Budget:
     def spend(self, repo: str, per_repo: int, total: int) -> tuple[bool, dict]:
         """Take one doc from today's budgets if both have room; (allowed, what is left and when it resets)."""
         now = datetime.now(timezone.utc)
-        day = now.strftime("%Y-%m-%d")
-        repo_key, total_key = f"budget:{day}:repo:{repo.lower()}", f"budget:{day}:all"
+        repo_key, total_key = self._keys(repo, now)
         resets = (now + timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
         with self._lock:
             used_repo, used_total = self._get(repo_key), self._get(total_key)
@@ -37,6 +36,17 @@ class Budget:
             self._set(repo_key, used_repo + 1)
             self._set(total_key, used_total + 1)
         return True, {"repo_left": per_repo - used_repo - 1, "total_left": total - used_total - 1, "resets": resets}
+
+    def refund(self, repo: str) -> None:
+        """Give back a doc that spend() took, when no model could write it."""
+        with self._lock:
+            for key in self._keys(repo, datetime.now(timezone.utc)):
+                self._set(key, max(self._get(key) - 1, 0))
+
+    @staticmethod
+    def _keys(repo: str, now: datetime) -> tuple[str, str]:
+        day = now.strftime("%Y-%m-%d")
+        return f"budget:{day}:repo:{repo.lower()}", f"budget:{day}:all"
 
     def clear(self) -> None:
         with self._lock:
