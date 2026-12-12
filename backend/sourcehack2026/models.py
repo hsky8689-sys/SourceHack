@@ -16,6 +16,7 @@ class Symbol(BaseModel):       # something declared in code
     location: Location
     origin: Literal["project", "library"]
     package: str | None = None # "UAParser@3.1.47" when origin == "library"
+    language: str = "csharp"   # the language pack's name: "python", "typescript", "go"...
     # Type facts, read from syntax only. The resolver uses them to type a call's receiver.
     container_id: str | None = None   # the enclosing class or interface
     parent_id: str | None = None      # local function or lambda: the function it sits in

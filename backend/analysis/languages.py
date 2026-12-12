@@ -50,7 +50,13 @@ RULES: dict[str, LanguageRules] = {
         generated=re.compile(r"_pb2(_grpc)?\.py$"),  # protobuf
         manifests=("pyproject.toml", "requirements.txt"),
     ),
-    "javascript": LanguageRules(generated=re.compile(r"\.(min|bundle)\.js$")),
+    # wwwroot/lib: the jQuery and Bootstrap copies ASP.NET Core templates check in
+    "javascript": LanguageRules(skip_dirs=frozenset({"build"}),
+                                generated=re.compile(r"\.(min|bundle)\.js$|(^|/)wwwroot/lib/")),
+    "typescript": LanguageRules(skip_dirs=frozenset({"build"}), generated=re.compile(r"\.d\.ts$")),
+    "tsx": LanguageRules(skip_dirs=frozenset({"build"})),
+    "java": LanguageRules(skip_dirs=frozenset({"target", "build", ".gradle"})),
+    "go": LanguageRules(generated=re.compile(r"\.pb\.go$|zz_generated[^/]*\.go$")),
 }
 _NO_RULES = LanguageRules()
 _MANIFESTS = [(ending, language) for language, rules in RULES.items() for ending in rules.manifests]

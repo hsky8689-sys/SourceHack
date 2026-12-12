@@ -22,7 +22,8 @@ from typing import Literal
 from analysis.csharp.packages import matching_packages, never_expanded
 from sourcehack2026.models import PackageExpansion, Symbol
 
-_RESOLVER_GAP = re.compile(r"can't tell the type|delegate|implementations|overloads fit")
+# The last one is analysis/generic.py's: more than MAX_CANDIDATES functions share the name.
+_RESOLVER_GAP = re.compile(r"can't tell the type|delegate|implementations|overloads fit|too many to guess")
 _OUTSIDE_TYPE = re.compile(r"goes through (\S+), which is not in the parsed code|^(\S+) is not in the parsed code")
 # A member inherited from a base we didn't parse: BadRequest() in a class deriving from ControllerBase.
 _INHERITED = re.compile(r"^\S+ is not declared in (\S+) or its parsed bases|^(\S+) has no parsed member")

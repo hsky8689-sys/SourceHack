@@ -7,6 +7,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from analysis import generic
 from analysis.csharp import extract, resolve
 from analysis.csharp.packages import expand_packages
 from analysis.csharp.unknowns import stop_rule
@@ -19,7 +20,7 @@ from api.docs import QUOTA, AllModelsBusy, GenerationNotRequested, OverBudget, d
 from api.llm import LLMUnavailable
 from api.sources import HttpSources
 from api.utils import GitHubUnavailable, fetch_github_zipball, get_zipball_content, resolve_commit
-from sourcehack2026.models import Analysis, Extraction
+from sourcehack2026.models import Analysis, Extraction, Resolution
 
 NOT_FOUND = 'Could not obtain any data,make sure the repository url is good and you have access to it'
 
@@ -175,7 +176,7 @@ def tree(request):
         graph = build_graph(analysis.extraction.symbols, analysis.extraction.call_sites, analysis.resolution.edges)
         rule = stop_rule(analysis.extraction.usings, analysis.packages, analysis.extraction.symbols)
         builder = TreeBuilder(graph, symbols, rule, depth)
-        roots = [root] if root else program_functions(analysis.extraction.symbols)
+        roots = [root] if root else program_functions(analysis.extraction.symbols, analysis.resolution.entry_points)
         return JsonResponse({'repo': analysis.repo, 'commit': analysis.commit, 'cache': cache,
                              'roots': [builder.tree(r) for r in roots], **summary(analysis)})
     except ApiError as e:
@@ -233,8 +234,8 @@ def run_analysis(owner: str, repo: str, commit: str, max_packages: int) -> Analy
     if result == {}:
         raise RepoNotFound(f'{owner}/{repo}@{commit}')
     repo_files = get_zipball_content(result)
-    # Only the C# adapter exists so far: it gets the C# sources and project files. Other languages are
-    # detected and counted (repo_files.census) but not analyzed yet.
+    # C# goes to the deep adapter; the languages in generic.VERIFIED to the generic tier. Others are only
+    # detected and counted (repo_files.census).
     csharp = {path: data for path, data in repo_files.files.items() if repo_files.languages.get(path) == 'csharp'}
     project = extract(csharp)
     resolution = resolve(project)
@@ -243,8 +244,16 @@ def run_analysis(owner: str, repo: str, commit: str, max_packages: int) -> Analy
     merged = Extraction.merged(project, *libraries) if libraries else project
     if libraries:
         resolution = resolve(merged)
+    others = generic.extract(repo_files.files, repo_files.languages)
+    if others.symbols:
+        others_resolution = generic.resolve(others)
+        merged = Extraction.merged(merged, others)
+        resolution = Resolution(edges=resolution.edges + others_resolution.edges,
+                                registrations=resolution.registrations,
+                                entry_points={**resolution.entry_points, **others_resolution.entry_points})
     return Analysis(repo=f'{owner}/{repo}', commit=commit, files=len(repo_files.files), skipped=repo_files.skipped,
-                    languages=repo_files.census, files_with_errors=project.files_with_errors, extraction=merged,
+                    languages=repo_files.census,
+                    files_with_errors=project.files_with_errors + others.files_with_errors, extraction=merged,
                     resolution=resolution, packages=packages)
 
 
@@ -271,7 +280,8 @@ def summary(analysis: Analysis) -> dict:
             'library_symbols': len(symbols) - len(project_ids),
         },
         'packages': [p.model_dump() for p in analysis.packages],
-        'languages': analysis.languages,  # bytes of source per language; only C# is analyzed so far
+        'languages': analysis.languages,  # bytes of source per language, analyzed or not
+        'analyzed_languages': sorted({s.language for s in symbols if s.origin == 'project'}),
         'skipped': analysis.skipped,
         'files_with_errors': analysis.files_with_errors,
     }

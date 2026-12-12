@@ -48,7 +48,7 @@ class ZipballContentTest(SimpleTestCase):
             "src/Demo/Demo.csproj": "csharp",
             "src/Demo/Migrations/README.cs": "csharp",
             "src/Demo/Services/S.cs": "csharp",
-            "src/Demo/wwwroot/site.js": "javascript",  # detected for the generic tier, not analyzed yet
+            "src/Demo/wwwroot/site.js": "javascript",  # analyzed by the generic tier
         })
         self.assertEqual(sorted(repo.files), sorted(repo.languages))
         self.assertEqual(repo.files["src/Demo/Services/S.cs"], SERVICE)
@@ -113,13 +113,14 @@ class AnalyzeViewTest(SimpleTestCase):
         self.assertEqual(data["repo"], "octo/demo")
         self.assertEqual(data["commit"], SHA)
         self.assertEqual(data["cache"], "computed")
-        # S.cs: class S, method M; README.cs has no declarations.
-        # Calls: new HttpClient(), c.Dispose(). HttpClient is .NET's own, so both are unresolved.
+        # S.cs: class S, method M; README.cs has no declarations. site.js (generic tier): its top-level code.
+        # Calls: new HttpClient(), c.Dispose(), console.log(1). None is in the parsed code: all unresolved.
         self.assertEqual(data["counts"], {
-            "files": 5, "symbols": 2, "call_sites": 2,  # files: site.js is kept too, but only C# is parsed
-            "edges": {"resolved": 0, "heuristic": 0, "unresolved": 2},
-            "registrations": 0, "entry_points": 0, "recursive": 0, "library_symbols": 0,
+            "files": 5, "symbols": 3, "call_sites": 3,
+            "edges": {"resolved": 0, "heuristic": 0, "unresolved": 3},
+            "registrations": 0, "entry_points": 1, "recursive": 0, "library_symbols": 0,  # site.js's top level
         })
+        self.assertEqual(data["analyzed_languages"], ["csharp", "javascript"])
         self.assertEqual(data["packages"], [])  # Demo.csproj references no packages: no network calls
         self.assertEqual(data["skipped"]["csharp generated code"], 3)
         self.assertEqual(set(data["languages"]), {"csharp", "javascript"})
