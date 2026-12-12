@@ -66,3 +66,29 @@
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
 }
+
+/* the welcome page's nodes (components/WelcomeNodes.tsx): each bobs on its own beat, the chains' dashes flow
+   from caller to callee. The reduced-motion rule above stops both. */
+@keyframes bob-a {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes bob-b {
+  0%, 100% { transform: translateY(-2px); }
+  50% { transform: translateY(2px); }
+}
+
+@keyframes bob-c {
+  0%, 100% { transform: translateY(1px); }
+  50% { transform: translateY(-2px); }
+}
+
+@keyframes chain-flow {
+  to { stroke-dashoffset: -26; }
+}
+
+.animate-bob-a { animation: bob-a 4s ease-in-out infinite; }
+.animate-bob-b { animation: bob-b 4.6s ease-in-out infinite; }
+.animate-bob-c { animation: bob-c 5.2s ease-in-out infinite; }
+.animate-chain { animation: chain-flow 1.6s linear infinite; }

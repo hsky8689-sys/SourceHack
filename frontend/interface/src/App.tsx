@@ -10,6 +10,7 @@ import type { FunctionNode, TreeResponse } from './api'
 import CallGraph from './components/CallGraph'
 import FunctionPanel from './components/FunctionPanel'
 import RootPicker from './components/RootPicker'
+import WelcomeNodes, { MainNode } from './components/WelcomeNodes'
 import { CHEVRON } from './components/chevrons'
 import HoverFill, { Chevron } from './components/HoverFill'
 import { functionTitle, layoutTree } from './layout'
@@ -162,13 +163,15 @@ export default function App() {
   if (!analysis || !shown || !layout) {
     return (
       <div className="relative w-full h-screen overflow-hidden bg-white flex items-center justify-center px-6">
+        <WelcomeNodes watch={`${shakeKey}|${showError}`} />
         <form
           key={shakeKey}
           onSubmit={handleSubmit}
           noValidate
-          className={`w-full max-w-sm flex flex-col gap-4 ${showError ? 'animate-shake' : ''}`}
+          className={`relative z-10 w-full max-w-sm flex flex-col gap-4 ${showError ? 'animate-shake' : ''}`}
         >
           <div className="text-center mb-2">
+            <MainNode />
             <h1 className="text-xl font-semibold tracking-tight text-slate-950">Divebell</h1>
             <p className="mt-1 text-sm font-medium text-slate-700">Never dive into a codebase alone.</p>
             <p className="mt-2 text-sm text-slate-500">
